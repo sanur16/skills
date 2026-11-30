@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: "Run a repository-aware, adversarial review of staged, local, commit, or branch changes; discover safe validation commands, invoke code-simplify first, automatically fix credible in-scope findings, and repeat until clean. Use when explicitly requested for code review, before Codex creates a commit, or as the review child of $pr."
+description: "Run a repository-aware, tiered adversarial review of staged, local, commit, branch, or delta changes; discover safe validation commands, simplify changed code inline when warranted, automatically fix credible in-scope findings, and converge cleanly. Use when explicitly requested for code review, for fast pre-commit preflight, or as the review child of $pr."
 ---
 
 # Code Review
@@ -11,134 +11,183 @@ push, open a PR, deploy, or merge; the caller owns those actions.
 `$code-simplify` may be hidden from the agent's skill list. Load it by path:
 [`../code-simplify/SKILL.md`](../code-simplify/SKILL.md).
 
-## 1. Select and freeze the target
+## 1. Choose mode and run discovery
 
 Choose one mode:
 
-- `staged`: the index, immediately before a commit.
+- `lightweight` (default for `staged` checkpoint commits and `$pr` fix commits):
+  fast deterministic preflight only — **no `$code-simplify`, no reviewer
+  subagent, no full test suite**.
 - `local`: staged, unstaged, and untracked work explicitly in scope.
 - `commit`: one existing commit.
-- `branch`: merge-base through `HEAD`, using the actual PR base when available.
+- `branch`: merge-base through `HEAD`, using the actual PR base when available
+  (the primary full-review gate for `$pr`).
+- `delta`: Round 2+ post-fix verification — checks only the fix diff and
+  confirms Round 1 findings are closed without re-auditing unchanged branch code.
 
 Run the bundled discovery helper from the repository root:
 
 ```bash
+# Fast mechanical gate for lightweight / staged commits:
+python3 <skill-dir>/scripts/discover_repo.py --mode staged --preflight --pretty
+
+# Full repository-aware discovery for branch / local / commit review:
 python3 <skill-dir>/scripts/discover_repo.py --mode <mode> [--base <ref>] [--commit <ref>] --pretty
 ```
 
-Read every applicable instruction file from the helper's `evidence_source`:
-the index for staged mode, the named commit for commit/branch mode, and disk for
-local mode. Inspect the full changed files and their immediate callers,
-dependencies, schemas, and tests from that same source. Record the original
-request, intended behaviour, changed files, non-test diff size, and target
-commit/tree as the scope baseline.
+Read `diff_check`, `secret_findings`, `mixed_staged_files`, `diff_stats`,
+`risk_tier`, `worktree_divergence`, and `instructions` from that single output.
 
-For staged review, never silently include unstaged files. For branch review,
-fetch the base first when needed and pass it explicitly. Regenerate the target
-whenever edits occur.
+- **Secrets stop-gate:** If `secret_findings` is non-empty, stop immediately
+  before any commit or reviewer handoff and report only each finding's file,
+  line, and credential type. Never reproduce a suspected secret in output.
+- **Diff hygiene:** Fix conflict markers or `diff_check` issues before
+  proceeding.
+- **Mixed-file boundary (staged mode):** If `mixed_staged_files` is non-empty,
+  never auto-edit, whole-file stage, or disturb unrelated unstaged hunks; run
+  read-only or stop before a required edit.
 
-Before permitting edits in staged mode, intersect `git diff --cached --name-only`
-with `git diff --name-only`. If any file has both staged and unstaged changes,
-invoke `$code-simplify` read-only and do not auto-edit that file. Stop before a
-required fix rather than staging, overwriting, stashing, or otherwise disturbing
-the user's unrelated unstaged hunks.
+### Fast path: `lightweight` (`staged`) mode
 
-## 2. Guard the bundle
+For checkpoint commits, initial `$pr` staging, and `$pr` fix commits:
 
-Run `git diff --check` against the selected target. Inspect added lines and new
-files for credential material. Never reproduce a suspected secret in output.
-If a credible secret is present, stop before sending the bundle to a reviewer
-and report only its file, line, and credential type.
+1. Confirm `preflight_ok` is true and `changed_files` matches the exact intended
+   scope.
+2. Run only an optional ultra-fast check if helpful (for example typecheck or
+   one changed test file).
+3. Return proof immediately. Do **not** invoke `$code-simplify` or launch a
+   reviewer subagent.
+
+## 2. Full-review context and inline simplification
+
+In `branch`, `local`, or `commit` mode, read every applicable instruction file
+from `evidence_source` (the index for staged mode, the named commit for
+commit/branch mode, disk for local mode) plus any changed files and immediate
+callers/contracts not already in context. Record the original request, changed
+files, `diff_stats.non_test_loc`, and target SHA/tree as the scope baseline.
 
 Do not omit semantic files merely because they are generated: lockfiles,
 migrations, schemas, policies, manifests, generated clients, and deployment
 configuration remain reviewable.
 
-## 3. Invoke the simplification child
+Run [`../code-simplify/SKILL.md`](../code-simplify/SKILL.md) **inline in the
+current agent** (do not spawn a separate subagent for simplification). Skip
+simplification when:
+- `diff_stats.docs_only` or `diff_stats.lockfile_only` is true, or the change is
+  pure generated output;
+- `diff_stats.non_test_loc < 30`;
+- the change is a fix commit or Round 2+ (`delta`) pass.
 
-Explicitly invoke `$code-simplify` on the selected changed code. It may edit the
-working tree unless step 1 set a read-only boundary, and it must preserve
-behaviour and scope. Review its edits, reject unnecessary churn, and regenerate
-discovery and the frozen target afterward.
+If simplification edits files, review the edits, reject unnecessary churn, and
+refresh discovery on the updated target before proceeding.
 
-Skip simplification for prose-only internal notes, lockfile-only changes, and
-pure generated output. Still inspect those changes directly.
+## 3. Fast validation first, slow proof in parallel with review
 
-## 4. Run repository-aware validation
+Use discovery output as evidence, not blind authority (see
+[repository-discovery.md](references/repository-discovery.md) for ambiguous
+commands):
 
-Use discovery output as evidence, not blind authority:
-
-- Run selected commands marked `safe` first, cheapest to most expensive.
-- Run `safe_expensive` commands when the changed surface warrants them.
 - Never automatically run `contextual` or `mutation` commands during review.
-- When `worktree_divergence` is non-empty, do not execute frozen-target
-  commands through the divergent live checkout. Use a disposable target
-  snapshot when practical, or inspect and report the validation boundary.
-- Do not install dependencies unless they are missing and installation is a
-  normal, non-destructive prerequisite for the selected check.
-- If a command is ambiguous, inspect its manifest, lifecycle scripts, workflow,
-  and repository documentation before deciding.
-- Prefer focused tests for the changed package, then the repository's credible
-  full verification command.
+- When `worktree_divergence` is non-empty, do not execute frozen-target commands
+  through the divergent live checkout; isolate a snapshot or report the boundary.
+- Do not install dependencies unless missing and non-destructive.
 
-Treat failures introduced by the change as findings and fix them. Distinguish
-pre-existing failures with a baseline or focused comparison when practical.
+Split safe validation into two phases so review and slow tests overlap:
 
-See [repository-discovery.md](references/repository-discovery.md) when discovery
-reports ambiguous commands or operational capabilities.
+1. **Fast gate before reviewer** (typically <20–30s): run cheap `safe` static
+   and focused checks first (lint, typecheck, schema/dry-run validate, targeted
+   tests for changed packages/files). Fix obvious compile/type/lint failures
+   before spending reviewer time.
+2. **Slow proof in parallel with the reviewer**: once the target commit/tree is
+   frozen and fast checks pass, launch the read-only adversarial reviewer AND
+   run remaining full/`safe_expensive` checks (full suites, builds, headless
+   browser checks) concurrently.
 
-## 5. Run one fresh adversarial review
+Record every passed command against the exact `HEAD` SHA / `index_fingerprint`
+so callers (such as `$pr`) never re-run identical checks on an unchanged target.
 
-Launch one fresh subagent with no prior conclusions. Give it:
+## 4. Run one tiered, pre-bundled adversarial review
 
-- the original request and acceptance criteria;
-- applicable repository instructions;
-- the exact frozen patch or commit range;
-- full relevant changed files and adjacent contracts;
-- the repository profile;
-- validation results.
+Skip launching a reviewer subagent for `docs_only` or `lockfile_only` changes
+(inspect the diff directly in the parent agent).
 
-Make the reviewer read-only. Ask it to find only credible issues introduced by
-the change that materially affect correctness, security, data integrity,
-reliability, performance, maintainability, or required tests. It must provide
-file/line evidence and the smallest appropriate fix. It must not edit, commit,
-push, deploy, create issues, or invoke another reviewer.
+Choose reviewer effort from `risk_tier` (escalate upward whenever judgment
+warrants, such as subtle concurrency or core financial logic in a small diff):
 
-Use one reviewer by default. Add another only when the user requests a panel or
-the change crosses a genuinely high-risk boundary such as authentication,
-payments, destructive migrations, or production infrastructure.
+- `trivial` (`non_test_loc <= 40`, `<= 3` files, no `risk_reasons`): launch one
+  fast/lighter read-only reviewer model or medium-effort pass.
+- `standard`: launch one strong read-only adversarial reviewer.
+- `high_risk` (auth/security, billing/payments, migrations, deploy/infra, or
+  explicit panel request): launch one strong read-only adversarial reviewer;
+  add a second reviewer only when requested or when the change crosses a
+  genuinely high-risk boundary.
 
-## 6. Verify and fix automatically
+**Pre-bundle the review packet** so the reviewer finishes in minimal turns:
 
-Treat reviewer output as advisory. Verify every candidate against the real code,
-types, documentation, history, and runtime contract. Reject speculative edge
-cases, pre-existing problems, stylistic preferences, and broad rewrites.
+- original request and acceptance criteria;
+- relevant repository instruction rules (concise excerpts or paths);
+- exact frozen commit SHA / diff range, plus the **inline `git diff` verbatim**
+  when under ~600 lines (or the exact diff command and changed-file list when
+  larger);
+- fast-check results already run (tell the reviewer **not** to re-run tests or
+  `discover_repo.py`);
+- instruction to batch any extra file reads in parallel.
+
+Make the reviewer strictly read-only (no edits, commits, pushes, deploys,
+issues, or nested reviewers) and enforce a **P0–P2 blocking severity floor**:
+
+- Report **only** credible issues introduced by the change that materially
+  affect correctness, security, data integrity, reliability, performance,
+  public contracts, or missing critical tests (`P0`/`P1`/`P2`), with exact
+  file/line evidence and the smallest appropriate fix.
+- Do **not** report style preferences, minor naming tweaks, speculative edge
+  cases, pre-existing problems, or broad rewrites as blocking findings.
+
+## 5. Verify, batch-fix, and delta-verify
+
+Treat reviewer output as advisory. Verify every candidate against real code,
+types, documentation, history, and runtime contracts. Reject speculative edge
+cases, pre-existing issues, style nits, and scope-expanding rewrites.
 
 Classify accepted findings:
 
 - `in-scope`: introduced by this change and repairable without changing its
   contract. Fix automatically.
-- `follow-up`: real but pre-existing or outside the owner boundary. Report it;
-  do not expand this change or create an issue unless the caller authorises it.
+- `follow-up`: real but pre-existing or outside scope. Report it; do not expand
+  this change or file an issue unless authorised.
 - `decision`: requires a new public contract, migration strategy, secret,
   production mutation, or product choice. Stop and escalate.
 
-After each accepted fix, rerun affected validation and review the newly frozen
-target. Stop when there are no accepted actionable findings. After two repair
-cycles without convergence, pause and reclassify the remaining findings instead
-of continuing an uncontrolled rewrite. Stop sooner if files or non-test LOC grow
-beyond twice the baseline without a clearly necessary in-scope fix.
+Apply all verified `in-scope` fixes (plus any failures caught by the parallel
+slow test suite) in **one batch**, then rerun affected validation (and full
+checks only when the fix could invalidate them).
 
-## 7. Return proof
+**Post-fix verification (`delta` mode) — avoid full re-review spirals:**
+
+- If the fix batch is mechanical, `< 15` non-test LOC inside already-reviewed
+  files, and directly verified by passing tests, verify directly in the parent
+  agent without launching another subagent.
+- Otherwise, launch one fast/lighter read-only `delta` reviewer given **only**
+  the Round 1 findings list and the fix commit diff. It confirms each Round 1
+  finding is resolved and no new bug was introduced; it must not re-audit
+  unchanged branch code or raise new style nits.
+- Escalate back to a full branch review only if fixes expanded into new files or
+  changed more than 50% of the baseline diff.
+
+After two repair cycles without convergence, pause and reclassify remaining
+findings. Stop sooner if changed files or non-test LOC exceed twice the baseline
+without a clearly necessary in-scope fix.
+
+## 6. Return compact proof
 
 Return:
 
-- mode and exact reviewed commit/tree;
+- mode, `risk_tier`, and exact reviewed commit/tree;
 - changed scope;
-- simplifications applied;
-- validation commands and results;
+- simplifications applied or skipped;
+- validation commands and results (keyed by exact SHA/tree);
 - findings accepted, fixed, rejected, or escalated;
-- final clean result, or the precise blocker.
+- final clean result or precise blocker.
 
-Do not run an extra review solely to obtain nicer wording. A clean final pass on
-the exact target is sufficient.
+Do not run an extra review solely for nicer wording. A clean pass on the exact
+target is sufficient.
