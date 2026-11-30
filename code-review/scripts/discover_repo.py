@@ -63,6 +63,71 @@ SAFE_VALIDATOR_SEGMENT_RE = re.compile(
     r"\./node_modules/\.bin/wrangler\s+deploy\b[^\n]*--dry-run(?:\s|$)|"
     r"docker\s+(?:build|compose)\b|cd\s+[^\s]+|true\b)", re.I,
 )
+LOCKFILE_NAMES = frozenset({
+    "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb",
+    "Cargo.lock", "poetry.lock", "uv.lock", "Pipfile.lock", "Gemfile.lock",
+    "composer.lock", "go.sum", "Package.resolved",
+})
+DOC_EXTENSIONS = frozenset({".md", ".mdx", ".txt", ".rst"})
+DOC_BASENAMES = frozenset({"LICENSE", "COPYING", "CHANGELOG", "NOTICE"})
+DOTENV_SAFE_SUFFIXES = (".example", ".sample", ".template", ".test", ".dist", ".schema")
+TEST_PATH_RE = re.compile(
+    r"(?:^|/)(?:__tests__|tests?|specs?|e2e)/|"
+    r"(?:^|/)[^/]+[._-](?:test|spec)\.[^/]+$|"
+    r"(?:^|/)(?:test|verify)[-_][^/]+\.[^/]+$",
+    re.I,
+)
+UI_PATH_RE = re.compile(
+    r"\.(?:tsx|jsx|css|scss|sass|less|html|svelte|vue)$|"
+    r"(?:^|/)(?:ui|components|pages|views|styles)/",
+    re.I,
+)
+HIGH_RISK_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("auth-security", re.compile(
+        r"(?:^|/)(?:[^/]*?(?:auth|oauth|jwt|session|login|permission|rbac|acl|crypto|security|csp|cors|middleware)[^/]*)$",
+        re.I,
+    )),
+    ("billing-payments", re.compile(
+        r"(?:^|/)(?:[^/]*?(?:billing|stripe|payment|checkout|subscription|invoice|pricing|webhook)[^/]*)$",
+        re.I,
+    )),
+    ("database-migration", re.compile(
+        r"(?:^|/)migrations?/|schema\.prisma$|drizzle\.config\.|"
+        r"(?:^|/)(?:db|database|supabase|sql)/[^/]*\.sql$",
+        re.I,
+    )),
+    ("deploy-infra-ci", re.compile(
+        r"^\.github/workflows/|(?:^|/)(?:Dockerfile|docker-compose\.ya?ml|compose\.ya?ml|"
+        r"wrangler\.(?:toml|jsonc?)|railway\.(?:json|toml)|fly\.toml|netlify\.toml|vercel\.json|"
+        r"wmill\.yaml|sync\.sh|[^/]*deploy[^/]*)$|\.(?:tf|tfvars)$",
+        re.I,
+    )),
+)
+SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("private-key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----")),
+    ("aws-access-key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("github-token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b")),
+    ("stripe-live-key", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b")),
+    ("anthropic-api-key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b")),
+    ("openai-api-key", re.compile(r"\bsk-proj-[A-Za-z0-9_-]{20,}\b")),
+    ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("slack-token", re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b")),
+    ("sendgrid-api-key", re.compile(r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b")),
+    ("resend-api-key", re.compile(
+        r"\bre_(?:[A-Za-z0-9]{8}_[A-Za-z0-9]{16,}|(?=[A-Za-z0-9]*[A-Z])(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{24,})\b"
+    )),
+    ("database-url-password", re.compile(
+        r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^:\s/'\"]+:[^@\s/'\"]{8,}@(?!localhost\b|127\.0\.0\.1\b|0\.0\.0\.0\b|example\.)",
+        re.I,
+    )),
+)
+PLACEHOLDER_SECRET_RE = re.compile(
+    r"(?:EXAMPLE|DUMMY|FAKE|PLACEHOLDER|REDACTED|YOUR_|CHANGE_?ME|XXXX|00000000|12345678|\$\{|<[A-Z_]+>)",
+    re.I,
+)
+MAX_UNTRACKED_SCAN_BYTES = 2 * 1024 * 1024
+MAX_DIFF_CHECK_ISSUES = 20
+MAX_SECRET_FINDINGS = 50
 
 
 def git(root: Path, *args: str, allow_failure: bool = False) -> str:
@@ -223,23 +288,13 @@ def changed_files(
         return sorted(paths), base
     if mode == "commit":
         commit_id = git(root, "rev-parse", "--verify", f"{commit}^{{commit}}").strip()
-        header = git(root, "cat-file", "-p", commit_id).split("\n\n", 1)[0]
-        parents = [line.split(" ", 1)[1] for line in header.splitlines() if line.startswith("parent ")]
-        if not parents:
+        parent = _commit_parent(root, commit_id)
+        if not parent:
             output = git(
                 root, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z",
                 commit_id,
             )
         else:
-            parent = parents[0]
-            available = subprocess.run(
-                ["git", "-C", str(root), "cat-file", "-e", f"{parent}^{{commit}}"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
-            )
-            if available.returncode:
-                raise RuntimeError(
-                    f"Parent of {commit_id} is unavailable; fetch enough history before commit discovery"
-                )
             output = git(root, "diff", *diff_args, parent, commit_id)
         return sorted(split_z(output)), base
     if mode == "branch":
@@ -645,8 +700,350 @@ def workflows(view: RepoView) -> list[dict[str, Any]]:
     return result
 
 
+def is_lockfile_path(path: str) -> bool:
+    return Path(path).name in LOCKFILE_NAMES
+
+
+def is_doc_path(path: str) -> bool:
+    name = Path(path).name
+    return Path(path).suffix.lower() in DOC_EXTENSIONS or name in DOC_BASENAMES
+
+
+def is_test_path(path: str) -> bool:
+    return bool(TEST_PATH_RE.search(path))
+
+
+def is_dotenv_secret_path(path: str) -> bool:
+    name = Path(path).name.lower()
+    if name == ".env":
+        return True
+    if not name.startswith(".env."):
+        return False
+    return not any(name.endswith(suffix) for suffix in DOTENV_SAFE_SUFFIXES)
+
+
+def _commit_parent(root: Path, commit_id: str) -> str | None:
+    header = git(root, "cat-file", "-p", commit_id).split("\n\n", 1)[0]
+    parents = [line.split(" ", 1)[1] for line in header.splitlines() if line.startswith("parent ")]
+    if not parents:
+        return None
+    parent = parents[0]
+    available = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "-e", f"{parent}^{{commit}}"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+    )
+    if available.returncode:
+        raise RuntimeError(
+            f"Parent of {commit_id} is unavailable; fetch enough history before commit discovery"
+        )
+    return parent
+
+
+def _head_exists(root: Path) -> bool:
+    result = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", "HEAD"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+    )
+    return result.returncode == 0
+
+
+def _run_diff_check(root: Path, *args: str) -> list[str]:
+    result = subprocess.run(
+        [
+            "git", "-C", str(root), "-c", "core.quotepath=false",
+            "diff", "--no-ext-diff", "--no-textconv", "--check", *args,
+        ],
+        text=True, errors="surrogateescape",
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+    if result.returncode == 0:
+        return []
+    issues = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if issues:
+        return issues
+    if result.stderr.strip():
+        raise RuntimeError(result.stderr.strip())
+    return []
+
+
+def collect_diff_check(
+    root: Path, mode: str, base: str | None, commit_ref: str | None, commit_parent: str | None,
+) -> dict[str, Any]:
+    issues: list[str] = []
+    if mode == "staged":
+        issues = _run_diff_check(root, "--cached")
+    elif mode == "local":
+        issues = list(dict.fromkeys([
+            *_run_diff_check(root, "--cached"),
+            *_run_diff_check(root),
+        ]))
+    elif mode == "branch":
+        if base:
+            issues = _run_diff_check(root, f"{base}...HEAD")
+    elif mode == "commit":
+        if commit_ref and commit_parent:
+            issues = _run_diff_check(root, commit_parent, commit_ref)
+    truncated = len(issues) > MAX_DIFF_CHECK_ISSUES
+    return {
+        "ok": not issues,
+        "issue_count": len(issues),
+        "issues": issues[:MAX_DIFF_CHECK_ISSUES],
+        "truncated": truncated,
+    }
+
+
+def _scan_text_lines_for_secrets(
+    path: str, lines: Iterable[tuple[int, str]], findings: list[dict[str, Any]],
+) -> None:
+    seen: set[tuple[str, int, str]] = {
+        (item["file"], item["line"], item["type"]) for item in findings
+    }
+    for line_no, text in lines:
+        if len(findings) >= MAX_SECRET_FINDINGS:
+            return
+        for label, pattern in SECRET_PATTERNS:
+            for match in pattern.finditer(text):
+                if PLACEHOLDER_SECRET_RE.search(match.group(0)):
+                    continue
+                key = (path, line_no, label)
+                if key not in seen:
+                    seen.add(key)
+                    findings.append({"file": path, "line": line_no, "type": label})
+                if len(findings) >= MAX_SECRET_FINDINGS:
+                    return
+                break
+
+
+def _scan_unified_diff_for_secrets(patch: str, findings: list[dict[str, Any]]) -> None:
+    current_file: str | None = None
+    line_no = 0
+    hunk_re = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+    for raw_line in patch.splitlines():
+        if len(findings) >= MAX_SECRET_FINDINGS:
+            return
+        if raw_line.startswith("+++ "):
+            target = raw_line[4:]
+            if target == "/dev/null":
+                current_file = None
+            elif target.startswith("b/"):
+                current_file = target[2:]
+            else:
+                current_file = target
+            continue
+        if raw_line.startswith("--- ") or raw_line.startswith("diff --git "):
+            continue
+        hunk_match = hunk_re.match(raw_line)
+        if hunk_match:
+            line_no = int(hunk_match.group(1))
+            continue
+        if current_file is None:
+            continue
+        if raw_line.startswith("+"):
+            _scan_text_lines_for_secrets(current_file, [(line_no, raw_line[1:])], findings)
+            line_no += 1
+        elif not raw_line.startswith("-") and not raw_line.startswith("\\"):
+            line_no += 1
+
+
+def _deleted_paths(
+    root: Path, mode: str, base: str | None, commit_ref: str | None, commit_parent: str | None,
+) -> set[str]:
+    diff_args = ("--name-only", "-z", "--no-renames", "--diff-filter=D")
+    if mode == "staged":
+        return set(split_z(git(root, "diff", "--cached", *diff_args)))
+    if mode == "local":
+        if _head_exists(root):
+            return set(split_z(git(root, "diff", *diff_args, "HEAD")))
+        return set()
+    if mode == "branch" and base:
+        return set(split_z(git(root, "diff", *diff_args, f"{base}...HEAD")))
+    if mode == "commit" and commit_ref and commit_parent:
+        return set(split_z(git(root, "diff", *diff_args, commit_parent, commit_ref)))
+    return set()
+
+
+def collect_secret_findings(
+    root: Path, mode: str, changed: list[str], base: str | None,
+    commit_ref: str | None, commit_parent: str | None,
+) -> list[dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    deleted = _deleted_paths(root, mode, base, commit_ref, commit_parent)
+    for path in changed:
+        if path not in deleted and is_dotenv_secret_path(path):
+            findings.append({"file": path, "line": 1, "type": "dotenv-file"})
+            if len(findings) >= MAX_SECRET_FINDINGS:
+                return findings
+
+    diff_common = (
+        "-c", "core.quotepath=false", "diff",
+        "-U0", "--no-renames", "--no-ext-diff", "--no-textconv",
+    )
+    if mode == "staged":
+        patch = git(root, *diff_common, "--cached")
+        _scan_unified_diff_for_secrets(patch, findings)
+    elif mode == "local":
+        _scan_unified_diff_for_secrets(git(root, *diff_common, "--cached"), findings)
+        _scan_unified_diff_for_secrets(git(root, *diff_common), findings)
+        untracked = split_z(git(root, "ls-files", "--others", "--exclude-standard", "-z"))
+        for rel_path in sorted(untracked):
+            if len(findings) >= MAX_SECRET_FINDINGS:
+                break
+            candidate = root / rel_path
+            try:
+                if candidate.is_symlink():
+                    candidate.resolve(strict=True).relative_to(root)
+                if not candidate.is_file() or candidate.stat().st_size > MAX_UNTRACKED_SCAN_BYTES:
+                    continue
+                raw = candidate.read_bytes()
+            except (OSError, ValueError):
+                continue
+            if b"\0" in raw[:8192]:
+                continue
+            text_lines = enumerate(raw.decode("utf-8", errors="replace").splitlines(), start=1)
+            _scan_text_lines_for_secrets(rel_path, text_lines, findings)
+    elif mode == "branch" and base:
+        patch = git(root, *diff_common, f"{base}...HEAD")
+        _scan_unified_diff_for_secrets(patch, findings)
+    elif mode == "commit" and commit_ref:
+        if commit_parent:
+            patch = git(root, *diff_common, commit_parent, commit_ref)
+        else:
+            patch = git(
+                root, "-c", "core.quotepath=false", "diff-tree",
+                "--root", "--no-commit-id", "-p", "-U0", "-r", "--no-renames",
+                "--no-ext-diff", "--no-textconv", commit_ref,
+            )
+        _scan_unified_diff_for_secrets(patch, findings)
+
+    return sorted(findings, key=lambda item: (item["file"], item["line"], item["type"]))
+
+
+def _parse_numstat_z(output: str) -> dict[str, tuple[int, int]]:
+    stats: dict[str, tuple[int, int]] = {}
+    for record in split_z(output):
+        parts = record.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        added_s, removed_s, path = parts
+        added = int(added_s) if added_s.isdigit() else 0
+        removed = int(removed_s) if removed_s.isdigit() else 0
+        prev_add, prev_rem = stats.get(path, (0, 0))
+        stats[path] = (prev_add + added, prev_rem + removed)
+    return stats
+
+
+def collect_diff_stats(
+    root: Path, mode: str, changed: list[str], base: str | None,
+    commit_ref: str | None, commit_parent: str | None,
+) -> dict[str, Any]:
+    numstat_args = (
+        "-c", "core.quotepath=false", "diff",
+        "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv",
+    )
+    per_file: dict[str, tuple[int, int]] = {}
+    if mode == "staged":
+        per_file = _parse_numstat_z(git(root, *numstat_args, "--cached"))
+    elif mode == "local":
+        if _head_exists(root):
+            per_file = _parse_numstat_z(git(root, *numstat_args, "HEAD"))
+        else:
+            per_file = _parse_numstat_z(git(root, *numstat_args, "--cached"))
+            for path, (a, r) in _parse_numstat_z(git(root, *numstat_args)).items():
+                pa, pr = per_file.get(path, (0, 0))
+                per_file[path] = (pa + a, pr + r)
+        for rel_path in split_z(git(root, "ls-files", "--others", "--exclude-standard", "-z")):
+            candidate = root / rel_path
+            try:
+                if candidate.is_symlink():
+                    candidate.resolve(strict=True).relative_to(root)
+                if not candidate.is_file() or candidate.stat().st_size > MAX_UNTRACKED_SCAN_BYTES:
+                    continue
+                raw = candidate.read_bytes()
+            except (OSError, ValueError):
+                continue
+            if b"\0" in raw[:8192]:
+                continue
+            per_file[rel_path] = (len(raw.splitlines()), 0)
+    elif mode == "branch" and base:
+        per_file = _parse_numstat_z(git(root, *numstat_args, f"{base}...HEAD"))
+    elif mode == "commit" and commit_ref:
+        if commit_parent:
+            per_file = _parse_numstat_z(git(root, *numstat_args, commit_parent, commit_ref))
+        else:
+            output = git(
+                root, "-c", "core.quotepath=false", "diff-tree",
+                "--root", "--no-commit-id", "--numstat", "-z", "-r", "--no-renames", commit_ref,
+            )
+            per_file = _parse_numstat_z(output)
+
+    total_added = sum(a for a, _ in per_file.values())
+    total_removed = sum(r for _, r in per_file.values())
+    non_test_added = 0
+    non_test_removed = 0
+    non_test_files = 0
+    for path in changed:
+        if is_test_path(path) or is_lockfile_path(path) or is_doc_path(path):
+            continue
+        non_test_files += 1
+        a, r = per_file.get(path, (0, 0))
+        non_test_added += a
+        non_test_removed += r
+
+    docs_only = bool(changed) and all(is_doc_path(path) for path in changed)
+    lockfile_only = bool(changed) and all(is_lockfile_path(path) for path in changed)
+    has_ui_changes = any(
+        UI_PATH_RE.search(path) and not is_test_path(path) and not is_doc_path(path)
+        for path in changed
+    )
+    return {
+        "files_changed": len(changed),
+        "lines_added": total_added,
+        "lines_removed": total_removed,
+        "total_loc": total_added + total_removed,
+        "non_test_files": non_test_files,
+        "non_test_loc": non_test_added + non_test_removed,
+        "docs_only": docs_only,
+        "lockfile_only": lockfile_only,
+        "has_ui_changes": has_ui_changes,
+    }
+
+
+def classify_risk(changed: list[str], diff_stats: dict[str, Any]) -> tuple[str, list[str]]:
+    reasons: list[str] = []
+    seen: set[str] = set()
+    for path in changed:
+        doc_or_test = is_doc_path(path) or is_test_path(path)
+        for label, pattern in HIGH_RISK_RULES:
+            if doc_or_test and label in {"auth-security", "billing-payments"}:
+                continue
+            if pattern.search(path):
+                tag = f"{label}:{path}"
+                if tag not in seen:
+                    seen.add(tag)
+                    reasons.append(tag)
+    if reasons:
+        return "high_risk", sorted(reasons)
+    if (
+        not changed
+        or diff_stats["docs_only"]
+        or diff_stats["lockfile_only"]
+        or (diff_stats["non_test_loc"] <= 40 and len(changed) <= 3)
+    ):
+        return "trivial", []
+    return "standard", []
+
+
+def mixed_staged_files(root: Path, mode: str, staged_paths: list[str]) -> list[str]:
+    if mode != "staged" or not staged_paths:
+        return []
+    diff_args = ("--name-only", "-z", "--no-renames", "--diff-filter=ACDMRTUXB")
+    unstaged = set(split_z(git(root, "diff", *diff_args)))
+    return sorted(set(staged_paths) & unstaged)
+
+
 def discover(
     start: Path, mode: str, base: str | None = None, commit: str = "HEAD",
+    preflight: bool = False,
 ) -> dict[str, Any]:
     root = git_root(start)
     effective_mode = mode
@@ -658,6 +1055,46 @@ def discover(
             local, _ = changed_files(root, "local", base, commit)
             effective_mode = "local" if local else "branch"
     changed, selected_base = changed_files(root, effective_mode, base, commit)
+    commit_ref = (
+        git(root, "rev-parse", "--verify", f"{commit}^{{commit}}").strip()
+        if effective_mode == "commit"
+        else None
+    )
+    commit_parent = _commit_parent(root, commit_ref) if commit_ref else None
+    head = git(root, "rev-parse", "HEAD", allow_failure=True).strip() or None
+    index_fingerprint = None
+    if effective_mode == "staged":
+        index_state = git_bytes(root, "ls-files", "--stage", "-z")
+        index_fingerprint = hashlib.sha256(index_state).hexdigest()
+
+    diff_check = collect_diff_check(root, effective_mode, selected_base, commit_ref, commit_parent)
+    secret_findings = collect_secret_findings(
+        root, effective_mode, changed, selected_base, commit_ref, commit_parent,
+    )
+    diff_stats = collect_diff_stats(
+        root, effective_mode, changed, selected_base, commit_ref, commit_parent,
+    )
+    risk_tier, risk_reasons = classify_risk(changed, diff_stats)
+    mixed = mixed_staged_files(root, effective_mode, changed)
+    preflight_ok = bool(diff_check["ok"] and not secret_findings)
+
+    if preflight:
+        source = (
+            "working-tree" if effective_mode == "local"
+            else "index" if effective_mode == "staged"
+            else f"commit:{commit_ref or head}"
+        )
+        return {
+            "schema_version": 4, "root": str(root), "mode": effective_mode,
+            "requested_mode": mode, "preflight": True, "evidence_source": source,
+            "base": selected_base, "commit": commit_ref,
+            "head": head, "index_fingerprint": index_fingerprint,
+            "changed_files": changed, "mixed_staged_files": mixed,
+            "diff_check": diff_check, "secret_findings": secret_findings,
+            "diff_stats": diff_stats, "risk_tier": risk_tier,
+            "risk_reasons": risk_reasons, "preflight_ok": preflight_ok,
+        }
+
     view = RepoView.create(root, effective_mode, commit)
     commands: list[dict[str, Any]] = []
     units = javascript_units(view, changed, commands)
@@ -671,23 +1108,23 @@ def discover(
             command_item["execution_note"] = (
                 "working tree differs from frozen evidence; isolate the target or inspect divergence before execution"
             )
-    head = git(root, "rev-parse", "HEAD", allow_failure=True).strip() or None
-    index_fingerprint = None
-    if effective_mode == "staged":
-        index_state = git_bytes(root, "ls-files", "--stage", "-z")
-        index_fingerprint = hashlib.sha256(index_state).hexdigest()
+    workflow_list = workflows(view)
     return {
-        "schema_version": 3, "root": str(root), "mode": effective_mode,
+        "schema_version": 4, "root": str(root), "mode": effective_mode,
         "requested_mode": mode, "evidence_source": view.source,
         "base": selected_base, "commit": view.ref if effective_mode == "commit" else None,
         "head": head, "index_fingerprint": index_fingerprint, "changed_files": changed,
-        "worktree_divergence": divergence,
+        "mixed_staged_files": mixed, "worktree_divergence": divergence,
+        "diff_check": diff_check, "secret_findings": secret_findings,
+        "diff_stats": diff_stats, "risk_tier": risk_tier,
+        "risk_reasons": risk_reasons, "preflight_ok": preflight_ok,
+        "has_pr_ci": any(item["category"] == "pr_validation" for item in workflow_list),
         "instructions": instruction_files(view, changed),
         "units": sorted(units, key=lambda item: (item["ecosystem"], item["path"])),
         "verification_commands": sorted(
             commands, key=lambda item: (item["cwd"], item["category"], item["command"]),
         ),
-        "capabilities": caps, "workflows": workflows(view),
+        "capabilities": caps, "workflows": workflow_list,
     }
 
 
@@ -697,14 +1134,20 @@ def main() -> int:
     parser.add_argument("--mode", choices=("auto", "staged", "local", "branch", "commit"), default="auto")
     parser.add_argument("--base", help="Explicit branch/PR base ref")
     parser.add_argument("--commit", default="HEAD", help="Commit to inspect in commit mode")
+    parser.add_argument(
+        "--preflight", action="store_true",
+        help="Run fast mechanical checks only (scope, diff --check, secrets, risk); exit 1 on failure",
+    )
     parser.add_argument("--pretty", action="store_true")
     args = parser.parse_args()
     try:
-        profile = discover(Path(args.root), args.mode, args.base, args.commit)
+        profile = discover(Path(args.root), args.mode, args.base, args.commit, preflight=args.preflight)
     except (OSError, RuntimeError, ValueError) as error:
         print(json.dumps({"error": str(error)}))
         return 2
     print(json.dumps(profile, indent=2 if args.pretty else None, sort_keys=True))
+    if args.preflight and not profile["preflight_ok"]:
+        return 1
     return 0
 
 
