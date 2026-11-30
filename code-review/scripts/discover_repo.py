@@ -862,6 +862,22 @@ def _deleted_paths(
     return set()
 
 
+def _iter_untracked_text_files(root: Path) -> Iterable[tuple[str, bytes]]:
+    for rel_path in sorted(split_z(git(root, "ls-files", "--others", "--exclude-standard", "-z"))):
+        candidate = root / rel_path
+        try:
+            if candidate.is_symlink():
+                candidate.resolve(strict=True).relative_to(root)
+            if not candidate.is_file() or candidate.stat().st_size > MAX_UNTRACKED_SCAN_BYTES:
+                continue
+            raw = candidate.read_bytes()
+        except (OSError, ValueError):
+            continue
+        if b"\0" in raw[:8192]:
+            continue
+        yield rel_path, raw
+
+
 def collect_secret_findings(
     root: Path, mode: str, changed: list[str], base: str | None,
     commit_ref: str | None, commit_parent: str | None,
@@ -884,21 +900,9 @@ def collect_secret_findings(
     elif mode == "local":
         _scan_unified_diff_for_secrets(git(root, *diff_common, "--cached"), findings)
         _scan_unified_diff_for_secrets(git(root, *diff_common), findings)
-        untracked = split_z(git(root, "ls-files", "--others", "--exclude-standard", "-z"))
-        for rel_path in sorted(untracked):
+        for rel_path, raw in _iter_untracked_text_files(root):
             if len(findings) >= MAX_SECRET_FINDINGS:
                 break
-            candidate = root / rel_path
-            try:
-                if candidate.is_symlink():
-                    candidate.resolve(strict=True).relative_to(root)
-                if not candidate.is_file() or candidate.stat().st_size > MAX_UNTRACKED_SCAN_BYTES:
-                    continue
-                raw = candidate.read_bytes()
-            except (OSError, ValueError):
-                continue
-            if b"\0" in raw[:8192]:
-                continue
             text_lines = enumerate(raw.decode("utf-8", errors="replace").splitlines(), start=1)
             _scan_text_lines_for_secrets(rel_path, text_lines, findings)
     elif mode == "branch" and base:
@@ -951,18 +955,7 @@ def collect_diff_stats(
             for path, (a, r) in _parse_numstat_z(git(root, *numstat_args)).items():
                 pa, pr = per_file.get(path, (0, 0))
                 per_file[path] = (pa + a, pr + r)
-        for rel_path in split_z(git(root, "ls-files", "--others", "--exclude-standard", "-z")):
-            candidate = root / rel_path
-            try:
-                if candidate.is_symlink():
-                    candidate.resolve(strict=True).relative_to(root)
-                if not candidate.is_file() or candidate.stat().st_size > MAX_UNTRACKED_SCAN_BYTES:
-                    continue
-                raw = candidate.read_bytes()
-            except (OSError, ValueError):
-                continue
-            if b"\0" in raw[:8192]:
-                continue
+        for rel_path, raw in _iter_untracked_text_files(root):
             per_file[rel_path] = (len(raw.splitlines()), 0)
     elif mode == "branch" and base:
         per_file = _parse_numstat_z(git(root, *numstat_args, f"{base}...HEAD"))
