@@ -10,6 +10,21 @@ disables automatic commands when the list is non-empty because a package runner
 would otherwise execute different code or scripts. Isolate the frozen target or
 inspect the divergence before choosing a command manually.
 
+## Preflight and risk signals
+
+Run `--preflight` for fast mechanical commit gates (`staged` or `local` mode).
+It skips full manifest and capability walks and exits `1` when `diff_check.ok`
+is false or `secret_findings` is non-empty, while still printing structured
+JSON. `secret_findings` reports only `file`, `line`, and `type` — never raw
+credential values.
+
+Both full discovery and `--preflight` return `diff_stats`, `mixed_staged_files`,
+`risk_tier` (`trivial`, `standard`, or `high_risk`), and `risk_reasons`. Full
+discovery also returns `has_pr_ci` (`true` when any workflow has category
+`pr_validation`). Treat `risk_tier` as evidence and a default effort guide, not
+a blind ceiling — escalate upward when a small diff touches subtle concurrency,
+security, or financial logic.
+
 ## Command classes
 
 - `safe`: read-only or ordinary local validation.
