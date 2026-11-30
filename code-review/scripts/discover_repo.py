@@ -68,13 +68,17 @@ LOCKFILE_NAMES = frozenset({
     "Cargo.lock", "poetry.lock", "uv.lock", "Pipfile.lock", "Gemfile.lock",
     "composer.lock", "go.sum", "Package.resolved",
 })
-DOC_EXTENSIONS = frozenset({".md", ".mdx", ".txt", ".rst"})
-DOC_BASENAMES = frozenset({"LICENSE", "COPYING", "CHANGELOG", "NOTICE"})
+DOC_EXTENSIONS = frozenset({".md", ".rst"})
+DOC_BASENAMES = frozenset({
+    "LICENSE", "COPYING", "CHANGELOG", "NOTICE",
+    "README.txt", "LICENSE.txt", "COPYING.txt", "CHANGELOG.txt", "NOTICE.txt",
+})
+AGENT_INSTRUCTION_NAMES = frozenset({"skill.md", "agents.md", "claude.md", "gemini.md"})
 DOTENV_SAFE_SUFFIXES = (".example", ".sample", ".template", ".test", ".dist", ".schema")
 TEST_PATH_RE = re.compile(
     r"(?:^|/)(?:__tests__|tests?|specs?|e2e)/|"
     r"(?:^|/)[^/]+[._-](?:test|spec)\.[^/]+$|"
-    r"(?:^|/)(?:test|verify)[-_][^/]+\.[^/]+$",
+    r"(?:^|/)test[-_][^/]+\.[^/]+$",
     re.I,
 )
 UI_PATH_RE = re.compile(
@@ -84,11 +88,11 @@ UI_PATH_RE = re.compile(
 )
 HIGH_RISK_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("auth-security", re.compile(
-        r"(?:^|/)(?:[^/]*?(?:auth|oauth|jwt|session|login|permission|rbac|acl|crypto|security|csp|cors|middleware)[^/]*)$",
+        r"(?:^|/)[^/]*?(?:auth|oauth|jwt|session|login|permission|rbac|acl|crypto|security|csp|cors|middleware)[^/]*(?:/|$)",
         re.I,
     )),
     ("billing-payments", re.compile(
-        r"(?:^|/)(?:[^/]*?(?:billing|stripe|payment|checkout|subscription|invoice|pricing|webhook)[^/]*)$",
+        r"(?:^|/)[^/]*?(?:billing|stripe|payment|checkout|subscription|invoice|pricing|webhook)[^/]*(?:/|$)",
         re.I,
     )),
     ("database-migration", re.compile(
@@ -99,9 +103,14 @@ HIGH_RISK_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("deploy-infra-ci", re.compile(
         r"^\.github/workflows/|(?:^|/)(?:Dockerfile|docker-compose\.ya?ml|compose\.ya?ml|"
         r"wrangler\.(?:toml|jsonc?)|railway\.(?:json|toml)|fly\.toml|netlify\.toml|vercel\.json|"
-        r"wmill\.yaml|sync\.sh|[^/]*deploy[^/]*)$|\.(?:tf|tfvars)$",
+        r"wmill\.yaml|sync\.sh)$|(?:^|/)[^/]*deploy[^/]*(?:/|$)|\.(?:tf|tfvars)$",
         re.I,
     )),
+)
+DIFF_CHECK_HEADER_RE = re.compile(
+    r"^.+:\d+:\s+(?:leftover conflict marker|new blank line at EOF\.|"
+    r"(?:trailing whitespace|space before tab in indent|indent with spaces|tab in indent|trailing CR)"
+    r"(?:,\s*(?:trailing whitespace|space before tab in indent|indent with spaces|tab in indent|trailing CR))*\.)$"
 )
 SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("private-key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----")),
@@ -705,8 +714,14 @@ def is_lockfile_path(path: str) -> bool:
 
 
 def is_doc_path(path: str) -> bool:
-    name = Path(path).name
-    return Path(path).suffix.lower() in DOC_EXTENSIONS or name in DOC_BASENAMES
+    file_path = Path(path)
+    name = file_path.name
+    if name.lower() in AGENT_INSTRUCTION_NAMES:
+        return False
+    suffix = file_path.suffix.lower()
+    if suffix in DOC_EXTENSIONS or name in DOC_BASENAMES:
+        return True
+    return suffix == ".txt" and path.lower().startswith("docs/")
 
 
 def is_test_path(path: str) -> bool:
@@ -747,23 +762,45 @@ def _head_exists(root: Path) -> bool:
     return result.returncode == 0
 
 
-def _run_diff_check(root: Path, *args: str) -> list[str]:
+def _parse_diff_check_output(stdout: str) -> list[str]:
+    """Keep only git diagnostic headers; drop echoed raw source lines to avoid leaking secrets."""
+    issues: list[str] = []
+    expect_source_line = False
+    for raw_line in stdout.split("\n"):
+        if expect_source_line:
+            expect_source_line = False
+            continue
+        if not raw_line:
+            continue
+        if DIFF_CHECK_HEADER_RE.match(raw_line):
+            issues.append(raw_line)
+            expect_source_line = not raw_line.endswith(
+                ("leftover conflict marker", "new blank line at EOF.")
+            )
+    return issues
+
+
+def _run_diff_check(root: Path, *args: str, diff_tree: bool = False) -> list[str]:
+    cmd = [
+        "git", "-C", str(root), "-c", "core.quotepath=false",
+        "diff-tree" if diff_tree else "diff",
+        "--no-ext-diff", "--no-textconv", "--check", *args,
+    ]
+    env = {**os.environ, "LC_ALL": "C"}
     result = subprocess.run(
-        [
-            "git", "-C", str(root), "-c", "core.quotepath=false",
-            "diff", "--no-ext-diff", "--no-textconv", "--check", *args,
-        ],
-        text=True, errors="surrogateescape",
+        cmd, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
     )
     if result.returncode == 0:
         return []
-    issues = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    stdout = result.stdout.decode("utf-8", errors="surrogateescape")
+    stderr = result.stderr.decode("utf-8", errors="replace").strip()
+    issues = _parse_diff_check_output(stdout)
     if issues:
         return issues
-    if result.stderr.strip():
-        raise RuntimeError(result.stderr.strip())
-    return []
+    if stderr:
+        raise RuntimeError(stderr)
+    return ["git diff --check reported an unparsed diagnostic"]
 
 
 def collect_diff_check(
@@ -773,16 +810,23 @@ def collect_diff_check(
     if mode == "staged":
         issues = _run_diff_check(root, "--cached")
     elif mode == "local":
-        issues = list(dict.fromkeys([
-            *_run_diff_check(root, "--cached"),
-            *_run_diff_check(root),
-        ]))
+        if _head_exists(root):
+            issues = _run_diff_check(root, "HEAD")
+        else:
+            issues = list(dict.fromkeys([
+                *_run_diff_check(root, "--cached"),
+                *_run_diff_check(root),
+            ]))
     elif mode == "branch":
         if base:
             issues = _run_diff_check(root, f"{base}...HEAD")
-    elif mode == "commit":
-        if commit_ref and commit_parent:
+    elif mode == "commit" and commit_ref:
+        if commit_parent:
             issues = _run_diff_check(root, commit_parent, commit_ref)
+        else:
+            issues = _run_diff_check(
+                root, "--root", "--no-commit-id", "-r", commit_ref, diff_tree=True,
+            )
     truncated = len(issues) > MAX_DIFF_CHECK_ISSUES
     return {
         "ok": not issues,
@@ -817,10 +861,31 @@ def _scan_text_lines_for_secrets(
 def _scan_unified_diff_for_secrets(patch: str, findings: list[dict[str, Any]]) -> None:
     current_file: str | None = None
     line_no = 0
-    hunk_re = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-    for raw_line in patch.splitlines():
+    remaining_old = 0
+    remaining_new = 0
+    hunk_re = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+    for raw_line in patch.split("\n"):
         if len(findings) >= MAX_SECRET_FINDINGS:
             return
+        if remaining_old > 0 or remaining_new > 0:
+            if raw_line.startswith("+"):
+                if current_file is not None:
+                    _scan_text_lines_for_secrets(current_file, [(line_no, raw_line[1:])], findings)
+                line_no += 1
+                remaining_new = max(0, remaining_new - 1)
+            elif raw_line.startswith("-"):
+                remaining_old = max(0, remaining_old - 1)
+            elif raw_line.startswith(" "):
+                line_no += 1
+                remaining_old = max(0, remaining_old - 1)
+                remaining_new = max(0, remaining_new - 1)
+            elif raw_line.startswith("\\"):
+                continue
+            continue
+
+        if raw_line.startswith("diff --git "):
+            current_file = None
+            continue
         if raw_line.startswith("+++ "):
             target = raw_line[4:]
             if target == "/dev/null":
@@ -830,19 +895,14 @@ def _scan_unified_diff_for_secrets(patch: str, findings: list[dict[str, Any]]) -
             else:
                 current_file = target
             continue
-        if raw_line.startswith("--- ") or raw_line.startswith("diff --git "):
+        if raw_line.startswith("--- "):
             continue
         hunk_match = hunk_re.match(raw_line)
         if hunk_match:
-            line_no = int(hunk_match.group(1))
+            remaining_old = int(hunk_match.group(1)) if hunk_match.group(1) is not None else 1
+            line_no = int(hunk_match.group(2))
+            remaining_new = int(hunk_match.group(3)) if hunk_match.group(3) is not None else 1
             continue
-        if current_file is None:
-            continue
-        if raw_line.startswith("+"):
-            _scan_text_lines_for_secrets(current_file, [(line_no, raw_line[1:])], findings)
-            line_no += 1
-        elif not raw_line.startswith("-") and not raw_line.startswith("\\"):
-            line_no += 1
 
 
 def _deleted_paths(
@@ -891,30 +951,40 @@ def collect_secret_findings(
                 return findings
 
     diff_common = (
-        "-c", "core.quotepath=false", "diff",
-        "-U0", "--no-renames", "--no-ext-diff", "--no-textconv",
+        "-c", "core.quotepath=false",
+        "-c", "diff.mnemonicPrefix=false",
+        "-c", "diff.noprefix=false",
+        "diff", "-U0", "--no-renames", "--no-ext-diff", "--no-textconv",
     )
+
+    def raw_git_text(*args: str) -> str:
+        return git_bytes(root, *args).decode("utf-8", errors="surrogateescape")
+
     if mode == "staged":
-        patch = git(root, *diff_common, "--cached")
+        patch = raw_git_text(*diff_common, "--cached")
         _scan_unified_diff_for_secrets(patch, findings)
     elif mode == "local":
-        _scan_unified_diff_for_secrets(git(root, *diff_common, "--cached"), findings)
-        _scan_unified_diff_for_secrets(git(root, *diff_common), findings)
+        if _head_exists(root):
+            _scan_unified_diff_for_secrets(raw_git_text(*diff_common, "HEAD"), findings)
+        else:
+            _scan_unified_diff_for_secrets(raw_git_text(*diff_common, "--cached"), findings)
+            _scan_unified_diff_for_secrets(raw_git_text(*diff_common), findings)
         for rel_path, raw in _iter_untracked_text_files(root):
             if len(findings) >= MAX_SECRET_FINDINGS:
                 break
-            text_lines = enumerate(raw.decode("utf-8", errors="replace").splitlines(), start=1)
+            text_lines = enumerate(raw.decode("utf-8", errors="replace").split("\n"), start=1)
             _scan_text_lines_for_secrets(rel_path, text_lines, findings)
     elif mode == "branch" and base:
-        patch = git(root, *diff_common, f"{base}...HEAD")
+        patch = raw_git_text(*diff_common, f"{base}...HEAD")
         _scan_unified_diff_for_secrets(patch, findings)
     elif mode == "commit" and commit_ref:
         if commit_parent:
-            patch = git(root, *diff_common, commit_parent, commit_ref)
+            patch = raw_git_text(*diff_common, commit_parent, commit_ref)
         else:
-            patch = git(
-                root, "-c", "core.quotepath=false", "diff-tree",
-                "--root", "--no-commit-id", "-p", "-U0", "-r", "--no-renames",
+            patch = raw_git_text(
+                "-c", "core.quotepath=false",
+                "-c", "diff.mnemonicPrefix=false", "-c", "diff.noprefix=false",
+                "diff-tree", "--root", "--no-commit-id", "-p", "-U0", "-r", "--no-renames",
                 "--no-ext-diff", "--no-textconv", commit_ref,
             )
         _scan_unified_diff_for_secrets(patch, findings)
@@ -965,7 +1035,8 @@ def collect_diff_stats(
         else:
             output = git(
                 root, "-c", "core.quotepath=false", "diff-tree",
-                "--root", "--no-commit-id", "--numstat", "-z", "-r", "--no-renames", commit_ref,
+                "--root", "--no-commit-id", "--numstat", "-z", "-r", "--no-renames",
+                "--no-ext-diff", "--no-textconv", commit_ref,
             )
             per_file = _parse_numstat_z(output)
 
@@ -1005,9 +1076,11 @@ def classify_risk(changed: list[str], diff_stats: dict[str, Any]) -> tuple[str, 
     reasons: list[str] = []
     seen: set[str] = set()
     for path in changed:
-        doc_or_test = is_doc_path(path) or is_test_path(path)
+        if is_doc_path(path):
+            continue
+        test_only = is_test_path(path)
         for label, pattern in HIGH_RISK_RULES:
-            if doc_or_test and label in {"auth-security", "billing-payments"}:
+            if test_only and label in {"auth-security", "billing-payments"}:
                 continue
             if pattern.search(path):
                 tag = f"{label}:{path}"

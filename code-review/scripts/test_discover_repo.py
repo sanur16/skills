@@ -525,6 +525,92 @@ jobs:
         self.assertTrue(ci_profile["has_pr_ci"])
         self.assertEqual(ci_profile["risk_tier"], "high_risk")
 
+    def test_diff_check_drops_echoed_source_lines_and_keeps_plus_filenames(self) -> None:
+        self.write("+page.svelte", "export const ok = true;\n")
+        self.commit()
+        fake_aws = "AKIA" + "9876543210ZYXWVU"
+        profile = self.stage("+page.svelte", f'const key = "{fake_aws}";   \n')
+        self.assertFalse(profile["diff_check"]["ok"])
+        self.assertEqual(profile["diff_check"]["issue_count"], 1)
+        self.assertEqual(profile["diff_check"]["issues"], ["+page.svelte:1: trailing whitespace."])
+        self.assertEqual(profile["secret_findings"], [{"file": "+page.svelte", "line": 1, "type": "aws-access-key"}])
+        self.assertNotIn(fake_aws, json.dumps(profile))
+
+    def test_secret_scanner_resists_plus_plus_lines_cr_and_prefix_configs(self) -> None:
+        self.write("app.ts", "export const start = 1;\n")
+        self.commit()
+        self.git("config", "diff.mnemonicPrefix", "true")
+        fake_aws = "AKIA" + "9876543210ZYXWVU"
+        fake_stripe = "sk_" + "live_" + "9a8b7c6d5e4f3a2b1c0d"
+        self.write(
+            "app.ts",
+            f"++ /dev/null\n++ {fake_aws}\nconst s = 'x\r{fake_stripe}';\n",
+        )
+        self.git("add", "app.ts")
+        profile = discover(self.root, "staged", preflight=True)
+        self.assertEqual(
+            profile["secret_findings"],
+            [
+                {"file": "app.ts", "line": 2, "type": "aws-access-key"},
+                {"file": "app.ts", "line": 3, "type": "stripe-live-key"},
+            ],
+        )
+        self.assertNotIn(fake_aws, json.dumps(profile))
+        self.assertNotIn(fake_stripe, json.dumps(profile))
+
+    def test_non_doc_files_and_nested_high_risk_paths_and_verify_files(self) -> None:
+        for path in (
+            "requirements.txt", "pages/pricing.mdx", "pr/SKILL.md",
+            "docs/deploy.md", "app/api/stripe/webhook/route.ts",
+            "src/auth/index.ts", "src/verify_jwt.py",
+        ):
+            self.write(path, "initial\n")
+        self.commit()
+
+        for non_doc in ("requirements.txt", "pages/pricing.mdx", "pr/SKILL.md"):
+            with self.subTest(non_doc=non_doc):
+                self.git("reset", "--hard", "HEAD")
+                profile = self.stage(non_doc, "changed\n")
+                self.assertFalse(profile["diff_stats"]["docs_only"])
+                self.assertEqual(profile["diff_stats"]["non_test_files"], 1)
+
+        self.git("reset", "--hard", "HEAD")
+        deploy_doc = self.stage("docs/deploy.md", "updated doc\n")
+        self.assertTrue(deploy_doc["diff_stats"]["docs_only"])
+        self.assertEqual(deploy_doc["risk_tier"], "trivial")
+
+        for risky, expected_prefix in (
+            ("app/api/stripe/webhook/route.ts", "billing-payments:"),
+            ("src/auth/index.ts", "auth-security:"),
+            ("src/verify_jwt.py", "auth-security:"),
+        ):
+            with self.subTest(risky=risky):
+                self.git("reset", "--hard", "HEAD")
+                profile = self.stage(risky, "updated\n")
+                self.assertEqual(profile["risk_tier"], "high_risk")
+                self.assertEqual(profile["diff_stats"]["non_test_files"], 1)
+                self.assertTrue(
+                    any(reason.startswith(expected_prefix) for reason in profile["risk_reasons"]),
+                    profile["risk_reasons"],
+                )
+
+    def test_local_mode_uses_working_tree_over_stale_index_and_root_commit_diff_check(self) -> None:
+        self.write("root.js", "export const bad = 1;   \n")
+        self.commit()
+        root_profile = discover(self.root, "commit", commit="HEAD", preflight=True)
+        self.assertFalse(root_profile["diff_check"]["ok"])
+        self.assertEqual(root_profile["diff_check"]["issue_count"], 1)
+
+        fake_aws = "AKIA" + "9876543210ZYXWVU"
+        self.write("root.js", f'export const k = "{fake_aws}";   \n')
+        self.git("add", "root.js")
+        # Fix both secret and trailing whitespace in working tree without re-staging
+        self.write("root.js", "export const ok = true;\n")
+        local_profile = discover(self.root, "local", preflight=True)
+        self.assertTrue(local_profile["diff_check"]["ok"])
+        self.assertEqual(local_profile["secret_findings"], [])
+        self.assertTrue(local_profile["preflight_ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

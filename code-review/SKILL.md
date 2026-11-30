@@ -108,8 +108,9 @@ so callers (such as `$pr`) never re-run identical checks on an unchanged target.
 
 ## 4. Run one tiered, pre-bundled adversarial review
 
-Skip launching a reviewer subagent for `docs_only` or `lockfile_only` changes
-(inspect the diff directly in the parent agent).
+Skip launching a reviewer subagent only when `risk_tier` is `trivial` and
+`diff_stats.docs_only` or `diff_stats.lockfile_only` is true (inspect the diff
+directly in the parent agent).
 
 Choose reviewer effort from `risk_tier` (escalate upward whenever judgment
 warrants, such as subtle concurrency or core financial logic in a small diff):
