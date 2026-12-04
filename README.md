@@ -20,8 +20,8 @@ Skills are auto-discovered the next time Claude Code starts.
 | Skill | What it does |
 |---|---|
 | [self-improve](./self-improve/) | Audits your recent Claude Code work, finds repeated workflows, and packages the high-confidence ones as skills, subagents, hooks, or scheduled jobs. |
-| [pr](./pr/) | Runs a repository-aware PR lifecycle, fixes review findings, validates, auto-merges, and verifies delivery. |
-| [code-review](./code-review/) | Runs fast mechanical preflight for commits, simplifies changed code inline, and runs a tiered adversarial review before merge. |
+| [pr](./pr/) | Runs a repository-aware PR lifecycle: hits 100% feature test coverage and 100% passing tests first, reviews, fixes, auto-merges on exact head, and verifies delivery. |
+| [code-review](./code-review/) | Runs fast mechanical preflight for commits, simplifies changed code inline, verifies 100% diff coverage, and runs a tiered adversarial review before merge. |
 | [code-simplify](./code-simplify/) | Performs behaviour-preserving simplification as the internal child of code-review. |
 
 ## Contributing

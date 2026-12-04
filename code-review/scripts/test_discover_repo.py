@@ -611,6 +611,53 @@ jobs:
         self.assertEqual(local_profile["secret_findings"], [])
         self.assertTrue(local_profile["preflight_ok"])
 
+    def test_coverage_scripts_bun_test_and_coverage_target_files(self) -> None:
+        self.write("bun.lock", "")
+        self.write("package.json", json.dumps({
+            "scripts": {
+                "test": "bun test",
+                "test:coverage": "bun test --coverage",
+            },
+        }))
+        self.write("vitest.config.mts", "export default {};\n")
+        self.write("jest.config.cjs", "module.exports = {};\n")
+        self.write("src/feature.ts", "export const a = 1;\n")
+        self.write("src/types.d.ts", "export type T = string;\n")
+        self.write("src/feature.test.ts", "export {};\n")
+        self.write("src/deleted.ts", "export const old = 1;\n")
+        self.write("README.md", "# Readme\n")
+        self.commit()
+
+        self.write("src/feature.ts", "export const a = 2;\n")
+        self.write("src/types.d.ts", "export type T = number;\n")
+        self.write("src/feature.test.ts", "export const t = 1;\n")
+        self.write("vitest.config.mts", "export default { test: {} };\n")
+        self.write("README.md", "# Updated\n")
+        (self.root / "src/deleted.ts").unlink()
+        self.git("add", "-A")
+        profile = discover(self.root, "staged")
+
+        self.assertEqual(profile["schema_version"], 5)
+        self.assertEqual(profile["diff_stats"]["coverage_target_files"], ["src/feature.ts"])
+        self.assertTrue(profile["diff_stats"]["has_executable_changes"])
+        by_category = {item["category"]: item for item in profile["verification_commands"]}
+        self.assertEqual(by_category["test"]["command"], "bun run test")
+        self.assertEqual(by_category["test"]["safety"], "safe")
+        self.assertEqual(by_category["coverage"]["command"], "bun run test:coverage")
+        self.assertEqual(by_category["coverage"]["safety"], "safe")
+        cap_kinds = {item["kind"] for item in profile["capabilities"]}
+        self.assertIn("vitest", cap_kinds)
+        self.assertIn("jest", cap_kinds)
+
+        self.assertEqual(classify_command("test", "bun test --coverage")[0], "safe")
+        self.assertEqual(classify_command("test", "bun test --update-snapshots")[0], "mutation")
+        self.assertEqual(classify_command("test", "bun test -u")[0], "mutation")
+
+        self.git("reset", "--hard", "HEAD")
+        docs_only = self.stage("README.md", "# Docs only\n")
+        self.assertEqual(docs_only["diff_stats"]["coverage_target_files"], [])
+        self.assertFalse(docs_only["diff_stats"]["has_executable_changes"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
 interface:
   display_name: "PR"
-  short_description: "Review, fix, test, and auto-merge a PR"
-  default_prompt: "Use $pr to review, fix, test, and merge this change."
+  short_description: "Hit 100% feature coverage, review, fix, and merge a PR"
+  default_prompt: "Use $pr to achieve 100% feature test coverage and 100% passing tests, review, fix, and merge this change."
