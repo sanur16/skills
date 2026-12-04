@@ -81,7 +81,7 @@ simplification when:
 If simplification edits files, review the edits, reject unnecessary churn, and
 refresh discovery on the updated target before proceeding.
 
-## 3. Fast validation first, slow proof in parallel with review
+## 3. Fast validation and 100% diff coverage first, slow proof in parallel with review
 
 Use discovery output as evidence, not blind authority (see
 [repository-discovery.md](references/repository-discovery.md) for ambiguous
@@ -94,17 +94,30 @@ commands):
 
 Split safe validation into two phases so review and slow tests overlap:
 
-1. **Fast gate before reviewer** (typically <20–30s): run cheap `safe` static
-   and focused checks first (lint, typecheck, schema/dry-run validate, targeted
-   tests for changed packages/files). Fix obvious compile/type/lint failures
-   before spending reviewer time.
+1. **Fast gate + 100% diff coverage before reviewer** (typically <20–30s for
+   static/focused checks):
+   - Run cheap `safe` static checks first (lint, typecheck, schema/dry-run
+     validate) and fix obvious compile/type/lint failures before spending
+     reviewer time.
+   - When `diff_stats.has_executable_changes` is true in `branch` (or `$pr`)
+     review, run the feature's tests with coverage enabled and verify **100%
+     diff coverage** and **100% passing tests** with the bundled read-only
+     checker:
+     ```bash
+     python3 <skill-dir>/scripts/check_diff_coverage.py \
+       --mode <mode> [--base <ref>] [--commit <ref>] --report <report-path> --pretty
+     ```
+     Require `passed: true` (100% changed executable lines, 100% changed
+     branches when reported, zero unreported executable files, zero newly added
+     coverage-ignore pragmas) and zero failed or skipped feature tests.
 2. **Slow proof in parallel with the reviewer**: once the target commit/tree is
-   frozen and fast checks pass, launch the read-only adversarial reviewer AND
-   run remaining full/`safe_expensive` checks (full suites, builds, headless
-   browser checks) concurrently.
+   frozen and fast checks + diff coverage pass at 100%, launch the read-only
+   adversarial reviewer AND run remaining full/`safe_expensive` checks (full
+   suites, builds, headless browser checks — all passing at 100%) concurrently.
 
-Record every passed command against the exact `HEAD` SHA / `index_fingerprint`
-so callers (such as `$pr`) never re-run identical checks on an unchanged target.
+Record every passed command and diff-coverage result against the exact `HEAD`
+SHA / `index_fingerprint` so callers (such as `$pr`) never re-run identical
+checks on an unchanged target.
 
 ## 4. Run one tiered, pre-bundled adversarial review
 
@@ -130,8 +143,9 @@ warrants, such as subtle concurrency or core financial logic in a small diff):
 - exact frozen commit SHA / diff range, plus the **inline `git diff` verbatim**
   when under ~600 lines (or the exact diff command and changed-file list when
   larger);
-- fast-check results already run (tell the reviewer **not** to re-run tests or
-  `discover_repo.py`);
+- fast-check and `check_diff_coverage.py` results already run (tell the
+  reviewer **not** to re-run tests, `discover_repo.py`, or
+  `check_diff_coverage.py`);
 - instruction to batch any extra file reads in parallel.
 
 Make the reviewer strictly read-only (no edits, commits, pushes, deploys,
@@ -139,8 +153,10 @@ issues, or nested reviewers) and enforce a **P0–P2 blocking severity floor**:
 
 - Report **only** credible issues introduced by the change that materially
   affect correctness, security, data integrity, reliability, performance,
-  public contracts, or missing critical tests (`P0`/`P1`/`P2`), with exact
-  file/line evidence and the smallest appropriate fix.
+  public contracts, or test integrity — including missing behavioural/edge-case
+  tests, assertion-free/tautological tests, skipped/disabled feature tests, or
+  unjustified coverage-ignore pragmas (`P0`/`P1`/`P2`), with exact file/line
+  evidence and the smallest appropriate fix.
 - Do **not** report style preferences, minor naming tweaks, speculative edge
   cases, pre-existing problems, or broad rewrites as blocking findings.
 
@@ -160,18 +176,21 @@ Classify accepted findings:
   production mutation, or product choice. Stop and escalate.
 
 Apply all verified `in-scope` fixes (plus any failures caught by the parallel
-slow test suite) in **one batch**, then rerun affected validation (and full
-checks only when the fix could invalidate them).
+slow test suite) in **one batch**, adding or updating tests for every fixed
+line and branch. Then re-run affected validation and `check_diff_coverage.py`
+(plus full checks when the fix could invalidate them) to confirm **100% diff
+coverage** and **100% passing tests** still hold.
 
 **Post-fix verification (`delta` mode) — avoid full re-review spirals:**
 
 - If the fix batch is mechanical, `< 15` non-test LOC inside already-reviewed
-  files, and directly verified by passing tests, verify directly in the parent
-  agent without launching another subagent.
+  files, and directly verified by 100%-passing tests and 100% diff coverage,
+  verify directly in the parent agent without launching another subagent.
 - Otherwise, launch one fast/lighter read-only `delta` reviewer given **only**
   the Round 1 findings list and the fix commit diff. It confirms each Round 1
-  finding is resolved and no new bug was introduced; it must not re-audit
-  unchanged branch code or raise new style nits.
+  finding is resolved and no new bug, uncovered branch, or coverage-ignore
+  pragma was introduced; it must not re-audit unchanged branch code or raise
+  new style nits.
 - Escalate back to a full branch review only if fixes expanded into new files or
   changed more than 50% of the baseline diff.
 
@@ -186,7 +205,8 @@ Return:
 - mode, `risk_tier`, and exact reviewed commit/tree;
 - changed scope;
 - simplifications applied or skipped;
-- validation commands and results (keyed by exact SHA/tree);
+- diff-coverage proof (`check_diff_coverage.py` line/branch coverage, or `N/A`)
+  and validation commands/pass counts (keyed by exact SHA/tree);
 - findings accepted, fixed, rejected, or escalated;
 - final clean result or precise blocker.
 

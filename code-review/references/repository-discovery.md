@@ -18,12 +18,34 @@ is false or `secret_findings` is non-empty, while still printing structured
 JSON. `secret_findings` reports only `file`, `line`, and `type` — never raw
 credential values.
 
-Both full discovery and `--preflight` return `diff_stats`, `mixed_staged_files`,
+Both full discovery and `--preflight` return `diff_stats` (including
+`coverage_target_files` and `has_executable_changes`), `mixed_staged_files`,
 `risk_tier` (`trivial`, `standard`, or `high_risk`), and `risk_reasons`. Full
 discovery also returns `has_pr_ci` (`true` when any workflow has category
-`pr_validation`). Treat `risk_tier` as evidence and a default effort guide, not
-a blind ceiling — escalate upward when a small diff touches subtle concurrency,
-security, or financial logic.
+`pr_validation`) and discovers package `coverage` scripts (`test:coverage`,
+`test:cov`, `coverage`) through the same safety classifier. Treat `risk_tier`
+as evidence and a default effort guide, not a blind ceiling — escalate upward
+when a small diff touches subtle concurrency, security, or financial logic.
+
+## Diff-coverage verification
+
+Run `scripts/check_diff_coverage.py --mode branch --base origin/<base> --report <path> --pretty`
+(strictly read-only; `--report` is repeatable for monorepos or split suites) to
+verify 100% diff-scoped coverage on changed executable production files.
+
+- Auto-detects LCOV, Cobertura XML, `coverage.py` JSON, Istanbul/V8
+  `coverage-final.json`, and Go `coverprofile` reports, and merges multiple
+  reports cleanly.
+- Fails (exit `1`, `passed: false`) when changed executable lines or reported
+  changed branches are below `100%`, when any changed executable source file is
+  absent from the coverage report (`unreported_files`), or when newly added
+  coverage-ignore pragmas (`# pragma: no cover`, `istanbul ignore`,
+  `v8 ignore`, `c8 ignore`, `node:coverage disable`, `LCOV_EXCL_*`,
+  `#[coverage(off)]`) or excluded changed lines appear in the diff.
+- Returns `applicable: false, passed: true` (exit `0`) when no executable
+  production code changed (for example docs-only, lockfile-only, test-only, or
+  pure comment/TypeScript type-only edits).
+- Exits `2` on invalid git refs, missing files, or corrupt/unrecognized reports.
 
 ## Command classes
 
