@@ -307,6 +307,24 @@ class DiffCoverageTests(unittest.TestCase):
             self.assertFalse(res_empty_entry["passed"])
             self.assertEqual(res_empty_entry["unreported_files"], ["src/util.js"])
 
+            # Branch-only changed line (no statementMap entry on changed line 5) must still set applicable=True
+            branch_only_uncovered = Path(report_dir) / "branch-only-uncovered.json"
+            branch_only_uncovered.write_text(json.dumps({
+                "src/util.js": {
+                    "statementMap": {"0": {"start": {"line": 4}}},
+                    "s": {"0": 1},
+                    "branchMap": {
+                        "0": {"line": 2, "locations": [{"start": {"line": 3}}, {"start": {"line": 5}}]},
+                    },
+                    "b": {"0": [1, 0]},
+                },
+            }), encoding="utf-8")
+            res_br_only = check_diff_coverage(self.root, mode="branch", base="main", reports=[branch_only_uncovered])
+            self.assertTrue(res_br_only["applicable"])
+            self.assertFalse(res_br_only["passed"])
+            self.assertEqual(res_br_only["summary"]["changed_executable_lines_total"], 0)
+            self.assertEqual(res_br_only["summary"]["changed_branches_total"], 1)
+
     def test_cobertura_xml_plain_and_namespaced_with_sources_and_conditions(self) -> None:
         self.write("apps/api/src/svc.ts", "export const a = 1;\n")
         self.commit("base")
@@ -416,6 +434,7 @@ class DiffCoverageTests(unittest.TestCase):
                     "example.com/root/nonexistent/gone.go:1.1,2.2 1 1",
                     "example.com/root/nonexistent/gone2.go:1.1,2.9 1 1",
                     "example.com/root/nonexistent/one.go:1.1,1.9 1 1",
+                    "/outside/repo/external.go:1.1,2.2 1 1",
                 ]),
                 encoding="utf-8",
             )
@@ -711,6 +730,8 @@ class DiffCoverageTests(unittest.TestCase):
                 ("bad_covpy.json", '{"files": {"a.py": "not-a-dict"}}'),
                 ("bad_covpy_arc.json", '{"files": {"a.py": {"executed_branches": [[1]]}}}'),
                 ("bad_istanbul_stmt.json", '{"a.js": {"statementMap": {"0": {}}, "s": {"0": 1}}}'),
+                ("bad_istanbul_null.json", '{"a.js": {"statementMap": null, "s": {}}}'),
+                ("bad_istanbul_path.json", '{"a.js": {"path": 123, "statementMap": {}, "s": {}}}'),
                 ("bad_xml.xml", "<coverage><broken"),
                 ("bad_cobertura_line.xml", '<coverage><packages><package><classes><class filename="a.py"><lines><line hits="1"/></lines></class></classes></package></packages></coverage>'),
                 ("wrong_xml.xml", "<junit/>"),

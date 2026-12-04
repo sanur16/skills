@@ -251,6 +251,8 @@ def _parse_istanbul_json(data: dict[str, Any]) -> dict[str, FileCoverage]:
         if not isinstance(entry, dict):
             continue
         file_path = entry.get("path") or raw_path
+        if not isinstance(file_path, str):
+            raise ValueError(f"Invalid Istanbul path for {raw_path}")
         fc = FileCoverage()
         stmt_hits: dict[int, list[int]] = {}
         stmt_map = entry.get("statementMap", {})
@@ -347,8 +349,11 @@ def _parse_go_coverprofile(text: str) -> dict[str, FileCoverage]:
 def _materialize_go_blocks(fc: FileCoverage, view: RepoView, resolved_path: str) -> None:
     if not fc.go_blocks:
         return
-    file_path = view.root / resolved_path
-    source_lines = view.read_text(file_path).splitlines() if view.is_file(file_path) else None
+    source_lines = (
+        view.read_text(view.root / resolved_path).splitlines()
+        if resolved_path in view.files and view.is_file(view.root / resolved_path)
+        else None
+    )
     line_hits: dict[int, list[int]] = {}
     for start_line, end_line, end_col, count in fc.go_blocks:
         end_inclusive = end_line
@@ -401,7 +406,7 @@ def parse_report(report_path: Path) -> tuple[str, dict[str, FileCoverage], list[
         ):
             return "lcov", _parse_lcov(text), []
         raise ValueError(f"Unrecognized coverage report format: {report_path}")
-    except (KeyError, IndexError, TypeError) as error:
+    except (AttributeError, KeyError, IndexError, TypeError) as error:
         raise ValueError(f"Malformed coverage report {report_path}: {error}") from error
 
 
@@ -787,6 +792,7 @@ def check_diff_coverage(
     applicable = bool(
         unreported_files
         or total_exec_lines > 0
+        or total_branches > 0
         or total_excluded_lines > 0
         or coverage_exclusions
         or divergent_targets
