@@ -60,14 +60,17 @@ class FileCoverage:
     branches: dict[tuple[int, str], int] = field(default_factory=dict)
 
 
+def _set_max(mapping: dict[Any, int], key: Any, value: int) -> None:
+    prev = mapping.get(key)
+    mapping[key] = value if prev is None else max(prev, value)
+
+
 def merge_file_coverage(target: FileCoverage, incoming: FileCoverage) -> None:
     for line_no, hits in incoming.lines.items():
-        prev = target.lines.get(line_no)
-        target.lines[line_no] = hits if prev is None else max(prev, hits)
+        _set_max(target.lines, line_no, hits)
     target.excluded_lines.update(incoming.excluded_lines)
     for key, hits in incoming.branches.items():
-        prev = target.branches.get(key)
-        target.branches[key] = hits if prev is None else max(prev, hits)
+        _set_max(target.branches, key, hits)
 
 
 def _coverage_pct(covered: int, total: int) -> tuple[float, float]:
@@ -179,19 +182,11 @@ def _parse_lcov(text: str) -> dict[str, FileCoverage]:
             continue
         elif line.startswith("DA:"):
             parts = line[3:].split(",")
-            line_no, hits = int(parts[0]), int(parts[1])
-            fc = files[current_path]
-            prev = fc.lines.get(line_no)
-            fc.lines[line_no] = hits if prev is None else max(prev, hits)
+            _set_max(files[current_path].lines, int(parts[0]), int(parts[1]))
         elif line.startswith("BRDA:"):
             parts = line[5:].split(",")
-            line_no = int(parts[0])
-            branch_id = f"{parts[1]}:{parts[2]}"
             taken = 0 if parts[3] == "-" else int(parts[3])
-            fc = files[current_path]
-            key = (line_no, branch_id)
-            prev = fc.branches.get(key)
-            fc.branches[key] = taken if prev is None else max(prev, taken)
+            _set_max(files[current_path].branches, (int(parts[0]), f"{parts[1]}:{parts[2]}"), taken)
     return files
 
 
@@ -276,8 +271,7 @@ def _parse_cobertura_xml(root_el: ET.Element) -> tuple[dict[str, FileCoverage], 
         for line_el in cls.findall("./lines/line"):
             line_no = int(line_el.attrib["number"])
             hits = int(line_el.attrib.get("hits", "0"))
-            prev = fc.lines.get(line_no)
-            fc.lines[line_no] = hits if prev is None else max(prev, hits)
+            _set_max(fc.lines, line_no, hits)
             if line_el.attrib.get("branch", "").lower() == "true":
                 cond = line_el.attrib.get("condition-coverage", "")
                 match = COBERTURA_COND_RE.search(cond)
@@ -285,10 +279,7 @@ def _parse_cobertura_xml(root_el: ET.Element) -> tuple[dict[str, FileCoverage], 
                     covered_arms = int(match.group(1))
                     total_arms = int(match.group(2))
                     for idx in range(total_arms):
-                        key = (line_no, f"cond:{idx}")
-                        val = 1 if idx < covered_arms else 0
-                        prev_b = fc.branches.get(key)
-                        fc.branches[key] = val if prev_b is None else max(prev_b, val)
+                        _set_max(fc.branches, (line_no, f"cond:{idx}"), 1 if idx < covered_arms else 0)
     return files, sources
 
 
