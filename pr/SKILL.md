@@ -73,7 +73,15 @@ test coverage and 100% passing tests on the feature being merged:
         - Go: `go test -coverprofile=/tmp/coverage.out ./...`;
         - Rust / Swift: `cargo llvm-cov --lcov --output-path /tmp/lcov.info` or
           `swift test --enable-code-coverage` + `llvm-cov export -format=lcov`.
-     3. Verify 100% diff coverage deterministically on `origin/<base>...HEAD`:
+        While iterating on uncommitted tests or fixes, check progress with
+        `check_diff_coverage.py --mode local --report <report-path> --pretty`.
+     3. Commit all added/updated tests (and any bugs or dead branches resolved
+        while reaching 100%) using `lightweight` (`staged`) preflight **before**
+        running the authoritative branch gate so the working tree matches the
+        frozen `HEAD` SHA.
+     4. Run the authoritative test + coverage command and verify 100% diff
+        coverage deterministically on the exact committed `HEAD` SHA
+        (`origin/<base>...HEAD`):
         ```bash
         python3 <code-review-dir>/scripts/check_diff_coverage.py \
           --mode branch --base origin/<base> --report <report-path> --pretty
@@ -83,20 +91,18 @@ test coverage and 100% passing tests on the feature being merged:
         - **100.0% diff branch coverage** (`branch_coverage_pct == 100.0`)
           whenever the runner reports branch data (enable branch coverage flags
           when supported);
-        - **`unreported_files: []`** (every changed executable file is
-          exercised and present in the coverage report);
+        - **`unreported_files: []`** and **`worktree_divergence: []`** (every
+          changed executable file is exercised, present in the report, and
+          matches the frozen `HEAD`);
         - **`coverage_exclusions: []` and `excluded_changed_lines_count: 0`**
           (never add `istanbul ignore`, `v8 ignore`, `c8 ignore`,
           `# pragma: no cover`, `LCOV_EXCL_*`, or similar pragmas to fake 100%
           — test the branch or remove genuinely dead code; if an unavoidable
           runtime-unreachable guard truly exists, escalate instead of silently
           ignoring it).
-     4. Require **100% test pass rate**: zero failures, zero errors, and zero
-        skipped/disabled/todo/xfail tests added or left in the feature's tests
-        to make the suite green.
-     5. Commit any added/updated tests (and any bugs uncovered while reaching
-        100%) using `lightweight` (`staged`) preflight so the frozen `HEAD`
-        entering Step 3 already passes at 100% with 100% diff coverage.
+     5. Require **100% test pass rate** on that exact committed `HEAD`: zero
+        failures, zero errors, and zero skipped/disabled/todo/xfail tests added
+        or left in the feature's tests to make the suite green.
      6. **Tooling gap stop-gate:** If the repository has no test harness or
         coverage instrumentation capable of measuring diff coverage and none can
         be run non-destructively, **do not silently waive coverage or merge** —

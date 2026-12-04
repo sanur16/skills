@@ -38,8 +38,10 @@ verify 100% diff-scoped coverage on changed executable production files.
   reports cleanly.
 - Fails (exit `1`, `passed: false`) when changed executable lines or reported
   changed branches are below `100%`, when any changed executable source file is
-  absent from the coverage report (`unreported_files`), or when newly added
-  coverage-ignore pragmas (`# pragma: no cover`, `istanbul ignore`,
+  absent from the coverage report or has an empty report entry
+  (`unreported_files`), when a coverage-target file differs between disk and
+  the frozen `branch`/`commit`/`staged` tree (`worktree_divergence`), or when
+  newly added coverage-ignore pragmas (`# pragma: no cover`, `istanbul ignore`,
   `v8 ignore`, `c8 ignore`, `node:coverage disable`, `LCOV_EXCL_*`,
   `#[coverage(off)]`) or excluded changed lines appear in the diff.
 - Returns `applicable: false, passed: true` (exit `0`) when no executable

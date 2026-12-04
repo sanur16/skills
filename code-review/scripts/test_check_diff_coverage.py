@@ -114,8 +114,15 @@ class DiffCoverageTests(unittest.TestCase):
             res_fail = check_diff_coverage(self.root, mode="branch", base="main", reports=[failing])
             self.assertFalse(res_fail["passed"])
             self.assertEqual(res_fail["files"][0]["uncovered_lines"], [5])
-            self.assertEqual(res_fail["files"][0]["uncovered_branches"], [{"line": 2, "branch": "0:1"}])
+            self.assertEqual(res_fail["files"][0]["uncovered_branches"], [{"line": 2, "branch": "2:0:1"}])
             self.assertEqual(len(res_fail["failure_reasons"]), 2)
+
+            # Empty LCOV record for changed executable file must fail as unreported
+            empty_rec = Path(report_dir) / "empty-rec.lcov"
+            empty_rec.write_text("SF:src/math.ts\nLF:0\nLH:0\nend_of_record\n", encoding="utf-8")
+            res_empty = check_diff_coverage(self.root, mode="branch", base="main", reports=[empty_rec])
+            self.assertFalse(res_empty["passed"])
+            self.assertEqual(res_empty["unreported_files"], ["src/math.ts"])
 
     def test_coverage_py_json_merging_and_excluded_lines(self) -> None:
         self.write("app.py", "def f(x):\n    return x\n")
@@ -180,14 +187,41 @@ class DiffCoverageTests(unittest.TestCase):
             )
             self.assertTrue(allowed["passed"])
 
-    def test_istanbul_json_statements_functions_and_branches(self) -> None:
-        self.write("src/util.js", "export const v = 1;\n")
-        self.commit("base")
-        self.git("switch", "-c", "feature")
+            # Empty coverage.py entry must fail as unreported
+            rep_empty = Path(report_dir) / "empty.json"
+            rep_empty.write_text(json.dumps({
+                "files": {"app.py": {"executed_lines": [], "missing_lines": []}},
+            }), encoding="utf-8")
+            res_empty = check_diff_coverage(self.root, mode="branch", base="main", reports=[rep_empty])
+            self.assertFalse(res_empty["passed"])
+            self.assertEqual(res_empty["unreported_files"], ["app.py"])
+
+    def test_istanbul_json_arm_lines_sparse_entries_and_empty_records(self) -> None:
         self.write(
             "src/util.js",
-            "export function run(flag) {\n"
-            "  return flag ? 1 : 2;\n"
+            "export function handle(kind) {\n"
+            "  switch (kind) {\n"
+            "    case 'a':\n"
+            "      return 1;\n"
+            "    default:\n"
+            "      return 0;\n"
+            "  }\n"
+            "}\n",
+        )
+        self.commit("base")
+        self.git("switch", "-c", "feature")
+        # Add a new case arm on lines 5-6 without touching the switch header on line 2
+        self.write(
+            "src/util.js",
+            "export function handle(kind) {\n"
+            "  switch (kind) {\n"
+            "    case 'a':\n"
+            "      return 1;\n"
+            "    case 'b':\n"
+            "      return 2;\n"
+            "    default:\n"
+            "      return 0;\n"
+            "  }\n"
             "}\n"
             "export function unused() {\n"
             "  return 3;\n"
@@ -202,46 +236,57 @@ class DiffCoverageTests(unittest.TestCase):
                 "src/util.js": {
                     "path": "src/util.js",
                     "statementMap": {
-                        "0": {"start": {"line": 2}, "end": {"line": 2}},
-                        "1": {"start": {"line": 5}, "end": {"line": 5}},
+                        "0": {"start": {"line": 6}},
+                        "1": {"start": {"line": 12}},
                     },
                     "s": {"0": 1, "1": 1},
                     "fnMap": {
                         "0": {"decl": {"start": {"line": 1}}},
-                        "1": {"loc": {"start": {"line": 4}}},
+                        "1": {"loc": {"start": {"line": 11}}},
+                        "2": {"decl": {}},
                     },
-                    "f": {"0": 1, "1": 0},
+                    "f": {"0": 1, "1": 0, "2": 0},
                     "branchMap": {
-                        "0": {"line": 2, "locations": [{"start": {"line": 2}}, {"start": {"line": 2}}]},
-                        "1": {"locations": [{"start": {"line": 2}}]},
+                        # owner line 2 is unchanged, new case arm on line 5 has 0 hits -> must fail!
+                        "0": {
+                            "line": 2,
+                            "locations": [
+                                {"start": {"line": 3}},
+                                {"start": {"line": 5}},
+                                {},  # sparse implicit arm
+                            ],
+                        },
+                        # loc without top-level line, plus non-dict/missing-line arms
+                        "1": {
+                            "loc": {"start": {"line": 6}},
+                            "locations": [None, {"start": None}, {"start": {"line": None}}],
+                        },
+                        # empty anchors arm -> skipped cleanly
+                        "2": {"locations": [{}]},
                     },
-                    "b": {"0": [1, 0], "1": [1]},
+                    "b": {"0": [1, 0, 1], "1": [1, 1, 1], "2": [0]},
                 },
             }), encoding="utf-8")
             res = check_diff_coverage(self.root, mode="branch", base="main", reports=[report])
             self.assertFalse(res["passed"])
             self.assertEqual(res["reports"][0]["format"], "istanbul_json")
-            self.assertEqual(res["files"][0]["uncovered_lines"], [4])
-            self.assertEqual(res["files"][0]["uncovered_branches"], [{"line": 2, "branch": "0:1"}])
+            self.assertEqual(res["files"][0]["uncovered_lines"], [11])
+            self.assertEqual(res["files"][0]["uncovered_branches"], [{"line": 5, "branch": "0:1"}])
 
-            # Cover fn already in statementMap with hits > 0 and empty istanbul JSON
+            # Passing Istanbul JSON (fn already in statementMap with hits > 0)
             report_ok = Path(report_dir) / "ok.json"
             report_ok.write_text(json.dumps({
                 "src/util.js": {
                     "statementMap": {
-                        "0": {"start": {"line": 1}},
-                        "1": {"start": {"line": 2}},
-                        "2": {"start": {"line": 4}},
-                        "3": {"start": {"line": 5}},
+                        "0": {"start": {"line": 6}},
+                        "1": {"start": {"line": 11}},
+                        "2": {"start": {"line": 12}},
                     },
-                    "s": {"0": 1, "1": 1, "2": 1, "3": 1},
-                    "fnMap": {
-                        "0": {"decl": {"start": {"line": 1}}},
-                        "1": {"decl": {"start": {"line": 4}}},
-                    },
-                    "f": {"0": 1, "1": 1},
+                    "s": {"0": 1, "1": 1, "2": 1},
+                    "fnMap": {"0": {"decl": {"start": {"line": 11}}}},
+                    "f": {"0": 1},
                     "branchMap": {
-                        "0": {"line": 2, "locations": [{"start": {"line": 2}}, {"start": {"line": 2}}]},
+                        "0": {"line": 2, "locations": [{"start": {"line": 3}}, {"start": {"line": 5}}]},
                     },
                     "b": {"0": [1, 1]},
                 },
@@ -249,13 +294,20 @@ class DiffCoverageTests(unittest.TestCase):
             res_ok = check_diff_coverage(self.root, mode="branch", base="main", reports=[report_ok])
             self.assertTrue(res_ok["passed"])
 
+            # Empty Istanbul JSON and empty per-file Istanbul entry must both fail as unreported
             empty_istanbul = Path(report_dir) / "empty.json"
             empty_istanbul.write_text("{}", encoding="utf-8")
             res_empty = check_diff_coverage(self.root, mode="branch", base="main", reports=[empty_istanbul])
             self.assertFalse(res_empty["passed"])
             self.assertEqual(res_empty["unreported_files"], ["src/util.js"])
 
-    def test_cobertura_xml_with_sources_and_condition_coverage(self) -> None:
+            empty_entry = Path(report_dir) / "empty-entry.json"
+            empty_entry.write_text(json.dumps({"src/util.js": {"statementMap": {}, "s": {}}}), encoding="utf-8")
+            res_empty_entry = check_diff_coverage(self.root, mode="branch", base="main", reports=[empty_entry])
+            self.assertFalse(res_empty_entry["passed"])
+            self.assertEqual(res_empty_entry["unreported_files"], ["src/util.js"])
+
+    def test_cobertura_xml_plain_and_namespaced_with_sources_and_conditions(self) -> None:
         self.write("apps/api/src/svc.ts", "export const a = 1;\n")
         self.commit("base")
         self.git("switch", "-c", "feature")
@@ -268,106 +320,144 @@ class DiffCoverageTests(unittest.TestCase):
         self.commit("feat")
 
         with tempfile.TemporaryDirectory() as report_dir:
-            xml_path = Path(report_dir) / "cobertura.xml"
             src_root = (self.root / "apps/api").resolve()
-            xml_path.write_text(
-                f"""<?xml version="1.0" ?>
-                <coverage>
-                  <sources>
-                    <source>{src_root}</source>
-                  </sources>
-                  <packages>
-                    <package name="api">
-                      <classes>
-                        <class name="nofile" />
-                        <class filename="src/svc.ts">
-                          <lines>
-                            <line number="1" hits="1" branch="false"/>
-                            <line number="2" hits="1" branch="true" condition-coverage="50% (1/2)"/>
-                            <line number="2" hits="2" branch="true" condition-coverage="100% (2/2)"/>
-                          </lines>
-                        </class>
-                        <class filename="src/other.ts">
-                          <lines>
-                            <line number="1" hits="1" branch="true" condition-coverage="malformed"/>
-                          </lines>
-                        </class>
-                      </classes>
-                    </package>
-                  </packages>
-                </coverage>
-                """,
-                encoding="utf-8",
-            )
-            res = check_diff_coverage(self.root, mode="branch", base="main", reports=[xml_path])
-            self.assertTrue(res["passed"])
-            self.assertEqual(res["reports"][0]["format"], "cobertura_xml")
-            self.assertEqual(res["summary"]["branch_coverage_pct"], 100.0)
+            for name, ns_attr in (
+                ("cobertura.xml", ""),
+                ("cobertura-ns.xml", ' xmlns="http://cobertura.sourceforge.net/xml/coverage-04.dtd"'),
+            ):
+                xml_path = Path(report_dir) / name
+                xml_path.write_text(
+                    f"""<?xml version="1.0" ?>
+                    <coverage{ns_attr}>
+                      <sources>
+                        <source>{src_root}</source>
+                      </sources>
+                      <packages>
+                        <package name="api">
+                          <classes>
+                            <class name="nofile" />
+                            <class filename="src/svc.ts">
+                              <lines>
+                                <line number="1" hits="1" branch="false"/>
+                                <line number="2" hits="1" branch="true" condition-coverage="50% (1/2)"/>
+                                <line number="2" hits="2" branch="true" condition-coverage="100% (2/2)"/>
+                              </lines>
+                            </class>
+                            <class filename="src/other.ts">
+                              <lines>
+                                <line number="1" hits="1" branch="true" condition-coverage="malformed"/>
+                              </lines>
+                            </class>
+                          </classes>
+                        </package>
+                      </packages>
+                    </coverage>
+                    """,
+                    encoding="utf-8",
+                )
+                with self.subTest(name=name):
+                    res = check_diff_coverage(self.root, mode="branch", base="main", reports=[xml_path])
+                    self.assertTrue(res["passed"])
+                    self.assertEqual(res["reports"][0]["format"], "cobertura_xml")
+                    self.assertEqual(res["summary"]["branch_coverage_pct"], 100.0)
 
-    def test_go_coverprofile_root_and_nested_modules_and_else_brace(self) -> None:
+    def test_go_coverprofile_indented_else_brace_and_nested_modules(self) -> None:
         self.write("go.mod", "module example.com/root\n")
         self.write("invalid/go.mod", "// no module directive\n")
         self.write("sub/go.mod", "module example.com/root/sub\n")
-        self.write("pkg/calc.go", "package pkg\n")
-        self.write("sub/work.go", "package sub\n")
-        self.commit("base")
-        self.git("switch", "-c", "feature")
         self.write(
             "pkg/calc.go",
             "package pkg\n"
             "func Abs(x int) int {\n"
-            "    if x < 0 {\n"
-            "        return -x\n"
-            "    } else {\n"
-            "        return x\n"
-            "    }\n"
+            "\tif x < 0 {\n"
+            "\t\treturn -x\n"
+            "\t} else {\n"
+            "\t\treturn x\n"
+            "\t}\n"
+            "}\n",
+        )
+        self.write("sub/work.go", "package sub\n")
+        self.commit("base")
+        self.git("switch", "-c", "feature")
+        # Modify ONLY the covered else body (line 6) and a new multi-line statement in sub/work.go
+        self.write(
+            "pkg/calc.go",
+            "package pkg\n"
+            "func Abs(x int) int {\n"
+            "\tif x < 0 {\n"
+            "\t\treturn -x\n"
+            "\t} else {\n"
+            "\t\treturn x + 0\n"
+            "\t}\n"
             "}\n",
         )
         self.write(
             "sub/work.go",
             "package sub\n"
             "func One() int {\n"
-            "    return 1\n"
+            "\treturn 1 +\n"
+            "\t\t0\n"
             "}\n",
         )
-        self.commit("feat")
+        self.commit("else-only")
 
         with tempfile.TemporaryDirectory() as report_dir:
+            # Realistic gofmt tab-indented columns: "\t} else {" has end_col=3;
+            # uncovered if-branch (3.12,5.3) must NOT bleed onto line 5 or fail covered line 6!
             cov = Path(report_dir) / "coverage.out"
             cov.write_text(
                 "\n".join([
                     "mode: set",
                     "",
-                    "example.com/root/pkg/calc.go:2.21,3.14 1 1",
-                    "example.com/root/pkg/calc.go:3.14,5.2 1 0",
-                    "example.com/root/pkg/calc.go:5.8,7.2 1 1",
-                    "example.com/root/sub/work.go:2.16,4.2 1 1",
+                    "example.com/root/pkg/calc.go:2.21,3.12 1 1",
+                    "example.com/root/pkg/calc.go:3.12,5.3 1 0",
+                    "example.com/root/pkg/calc.go:5.9,7.3 1 1",
+                    "example.com/root/sub/work.go:2.16,4.4 1 1",
+                    "example.com/root/nonexistent/gone.go:1.1,2.2 1 1",
+                    "example.com/root/nonexistent/gone2.go:1.1,2.9 1 1",
+                    "example.com/root/nonexistent/one.go:1.1,1.9 1 1",
                 ]),
                 encoding="utf-8",
             )
-            res = check_diff_coverage(self.root, mode="branch", base="main", reports=[cov])
-            self.assertFalse(res["passed"])
-            self.assertEqual(res["reports"][0]["format"], "go_coverprofile")
-            by_file = {item["file"]: item for item in res["files"]}
-            self.assertEqual(by_file["pkg/calc.go"]["uncovered_lines"], [3, 4])
-            self.assertEqual(by_file["sub/work.go"]["uncovered_lines"], [])
-            self.assertIsNone(res["summary"]["branch_coverage_pct"])
+            res_else = check_diff_coverage(self.root, mode="branch", base="main", reports=[cov])
+            self.assertTrue(res_else["passed"])
+            self.assertEqual(res_else["reports"][0]["format"], "go_coverprofile")
+            self.assertIsNone(res_else["summary"]["branch_coverage_pct"])
 
-    def test_monorepo_report_ancestor_unique_and_ambiguous_suffix_resolution(self) -> None:
+            # Now also modify line 4 inside the uncovered if-branch -> must fail on line 4
+            self.write(
+                "pkg/calc.go",
+                "package pkg\n"
+                "func Abs(x int) int {\n"
+                "\tif x < 0 {\n"
+                "\t\treturn -x - 0\n"
+                "\t} else {\n"
+                "\t\treturn x + 0\n"
+                "\t}\n"
+                "}\n",
+            )
+            self.commit("if-changed")
+            res_if = check_diff_coverage(self.root, mode="branch", base="main", reports=[cov])
+            self.assertFalse(res_if["passed"])
+            by_file = {item["file"]: item for item in res_if["files"]}
+            self.assertEqual(by_file["pkg/calc.go"]["uncovered_lines"], [4])
+
+    def test_monorepo_path_resolution_prevents_cross_package_hijacking(self) -> None:
+        self.write("apps/web/src/index.ts", "export const web = 1;\n")
+        self.write("apps/api/src/index.ts", "export const api = 1;\n")
         self.write("apps/web/src/a.ts", "export const a = 1;\n")
-        self.write("apps/api/src/index.ts", "export const x = 1;\n")
-        self.write("apps/admin/src/index.ts", "export const y = 1;\n")
         self.write("packages/core/lib/uniq.ts", "export const u = 1;\n")
         self.commit("base")
         self.git("switch", "-c", "feature")
+        # Modify apps/api/src/index.ts (untested!), apps/web/src/a.ts, and packages/core/lib/uniq.ts;
+        # leave apps/web/src/index.ts UNCHANGED.
+        self.write("apps/api/src/index.ts", "export const api = 2;\n")
         self.write("apps/web/src/a.ts", "export const a = 2;\n")
-        self.write("apps/api/src/index.ts", "export const x = 2;\n")
-        self.write("apps/admin/src/index.ts", "export const y = 2;\n")
         self.write("packages/core/lib/uniq.ts", "export const u = 2;\n")
         self.commit("feat")
 
-        # Report placed inside apps/web/coverage/lcov.info resolves src/a.ts via ancestor dir;
-        # lib/uniq.ts resolves via unique suffix; src/index.ts is ambiguous so stays unreported.
+        # 1) Report inside apps/web/coverage/lcov.info with SF:src/index.ts resolves to unchanged
+        #    apps/web/src/index.ts and must NOT credit apps/api/src/index.ts!
         in_repo_report = self.write(
             "apps/web/coverage/lcov.info",
             "\n".join([
@@ -384,9 +474,51 @@ class DiffCoverageTests(unittest.TestCase):
         )
         res = check_diff_coverage(self.root, mode="branch", base="main", reports=[in_repo_report])
         self.assertFalse(res["passed"])
-        self.assertEqual(res["unreported_files"], ["apps/admin/src/index.ts", "apps/api/src/index.ts"])
+        self.assertEqual(res["unreported_files"], ["apps/api/src/index.ts"])
+        # Untracked report file on disk must NOT trigger worktree_divergence failure
+        self.assertEqual(res["worktree_divergence"], [])
 
-    def test_unreported_non_executable_files_vs_executable_and_syntax_error(self) -> None:
+        # 2) Report in /tmp with ambiguous SF:src/index.ts must fail closed even when only one
+        #    package's src/index.ts was changed!
+        with tempfile.TemporaryDirectory() as report_dir:
+            tmp_report = Path(report_dir) / "lcov.info"
+            tmp_report.write_text(
+                "\n".join([
+                    "SF:apps/web/src/a.ts",
+                    "DA:1,1",
+                    "end_of_record",
+                    "SF:lib/uniq.ts",
+                    "DA:1,1",
+                    "end_of_record",
+                    "SF:src/index.ts",
+                    "DA:1,1",
+                    "end_of_record",
+                ]),
+                encoding="utf-8",
+            )
+            res_tmp = check_diff_coverage(self.root, mode="branch", base="main", reports=[tmp_report])
+            self.assertFalse(res_tmp["passed"])
+            self.assertEqual(res_tmp["unreported_files"], ["apps/api/src/index.ts"])
+
+    def test_worktree_divergence_fails_closed_for_dirty_target_file(self) -> None:
+        self.write("src/app.py", "X = 1\n")
+        self.commit("base")
+        self.git("switch", "-c", "feature")
+        self.write("src/app.py", "X = 2\n")
+        self.commit("feat")
+        # Dirty src/app.py on disk after committing
+        self.write("src/app.py", "X = 3\n")
+        with tempfile.TemporaryDirectory() as report_dir:
+            rep = Path(report_dir) / "cov.json"
+            rep.write_text(json.dumps({
+                "files": {"src/app.py": {"executed_lines": [1], "missing_lines": []}},
+            }), encoding="utf-8")
+            res = check_diff_coverage(self.root, mode="branch", base="main", reports=[rep])
+            self.assertFalse(res["passed"])
+            self.assertEqual(res["worktree_divergence"], ["src/app.py"])
+            self.assertIn("differ between working tree and frozen branch target", res["failure_reasons"][0])
+
+    def test_unreported_non_executable_files_ts_edge_cases_and_syntax_error(self) -> None:
         self.write("src/types.ts", "// base\n")
         self.write("src/doc.py", '"""base"""\ndef helper():\n    """old"""\n    return 1\n')
         self.write("src/broken.py", "x = 1\n")
@@ -395,7 +527,8 @@ class DiffCoverageTests(unittest.TestCase):
         self.commit("base")
         self.git("switch", "-c", "feature")
 
-        # Pure TypeScript types, comments, and multi-line interfaces + Python docstrings only
+        # Pure TS types (multi-line union, multi-line interface extends, arrow fn type, escaped quote)
+        # + Python docstrings + JS/Ruby comments only -> applicable=False, passed=True!
         self.write(
             "src/types.ts",
             "// header comment\n"
@@ -406,11 +539,14 @@ class DiffCoverageTests(unittest.TestCase):
             "  Foo,\n"
             "} from './foo';\n"
             "export type Alias = string;\n"
-            "export interface User {\n"
-            "  id: string;\n"
-            "  nested: {\n"
-            "    name: string;\n"
-            "  };\n"
+            "export type Fn = (x: string) => number;\n"
+            'export type Escaped = "a\\\\\\"{";\n'
+            "export type Status =\n"
+            '  | "pending"\n'
+            '  | "active";\n'
+            "export interface Admin\n"
+            "  extends User {\n"
+            "  role: string;\n"
             "}\n",
         )
         self.write("src/doc.py", '"""updated docstring only"""\ndef helper():\n    """new doc"""\n    return 1\n# comment\n')
@@ -424,10 +560,19 @@ class DiffCoverageTests(unittest.TestCase):
         self.commit("non-exec-only")
 
         res = check_diff_coverage(self.root, mode="branch", base="main", reports=[])
+        self.assertFalse(res["applicable"])
         self.assertTrue(res["passed"])
         self.assertEqual(res["unreported_files"], [])
 
-        # String literal containing /* must not swallow following executable line; broken python fails closed
+        # String literal containing "{" in TS type must NOT hide subsequent untested function;
+        # no-semicolon union followed by function must ALSO fail closed!
+        self.write(
+            "src/types.ts",
+            'export type OpenBrace = "{";\n'
+            "export type NoSemi =\n"
+            '  | "a"\n'
+            "export function untested() { return 1; }\n",
+        )
         self.write(
             "src/plain.js",
             'const a = "a/*b\\"";\n'
@@ -436,8 +581,9 @@ class DiffCoverageTests(unittest.TestCase):
         self.write("src/broken.py", "def broken(:\n")
         self.commit("exec-added")
         res_fail = check_diff_coverage(self.root, mode="branch", base="main", reports=[])
+        self.assertTrue(res_fail["applicable"])
         self.assertFalse(res_fail["passed"])
-        self.assertEqual(res_fail["unreported_files"], ["src/broken.py", "src/plain.js"])
+        self.assertEqual(res_fail["unreported_files"], ["src/broken.py", "src/plain.js", "src/types.ts"])
         self.assertIn("no coverage report provided", res_fail["failure_reasons"][0])
 
         # Missing file in view fails closed
@@ -555,13 +701,18 @@ class DiffCoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unsupported mode"):
             check_diff_coverage(self.root, mode="bogus")
 
-        # Unrecognized/corrupt report errors
+        # Unrecognized/corrupt report errors (all must raise ValueError cleanly)
         with tempfile.TemporaryDirectory() as report_dir:
             cases = [
                 ("empty.lcov", ""),
+                ("bad_lcov_da.lcov", "SF:a.py\nDA:1\nend_of_record\n"),
+                ("bad_lcov_brda.lcov", "SF:a.py\nBRDA:1,0\nend_of_record\n"),
                 ("bad_json.json", '{"unexpected": 1}'),
                 ("bad_covpy.json", '{"files": {"a.py": "not-a-dict"}}'),
+                ("bad_covpy_arc.json", '{"files": {"a.py": {"executed_branches": [[1]]}}}'),
+                ("bad_istanbul_stmt.json", '{"a.js": {"statementMap": {"0": {}}, "s": {"0": 1}}}'),
                 ("bad_xml.xml", "<coverage><broken"),
+                ("bad_cobertura_line.xml", '<coverage><packages><package><classes><class filename="a.py"><lines><line hits="1"/></lines></class></classes></package></packages></coverage>'),
                 ("wrong_xml.xml", "<junit/>"),
                 ("bad_go.out", "mode: set\nnot-a-valid-go-line\n"),
                 ("unknown.txt", "just some random text\n"),
