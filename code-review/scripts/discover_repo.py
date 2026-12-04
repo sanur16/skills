@@ -31,7 +31,7 @@ MUTATION_RE = re.compile(
     r"\bdocker\s+(?:compose\s+(?:down|kill|push|rm|stop)|system\s+prune|(?:container|image|volume)\s+rm)\b|"
     r"\bdocker\s+(?:(?:build|buildx\s+build)|compose\s+build)\b[^\n]*--push\b|"
     r"\b(?:eslint|prettier|ruff)\b[^\n]*(?:--fix|--write|--output-file)\b|\bruff\s+format\b|"
-    r"\b(?:vitest|jest)\b[^\n]*(?:--update(?:snapshot)?|-u)(?:\s|=|$)|"
+    r"\b(?:vitest|jest|bun\s+test)\b[^\n]*(?:--update(?:-?snapshots?)?|-u)(?:\s|=|$)|"
     r"\b(?:vitest|jest)\b[^\n]*--output(?:-?f|F)ile(?:\s|=)|"
     r"\bplaywright\b[^\n]*--update-snapshots(?:\s|=|$)|\bcargo\s+fix\b|\bgofmt\b[^\n]*\s-w\b|"
     r"\bcurl\b[^\n]*(?:(?:-X|--request)\s*(?:POST|PUT|PATCH|DELETE)\b|"
@@ -51,7 +51,7 @@ EXPENSIVE_RE = re.compile(
 )
 SAFE_VALIDATOR_SEGMENT_RE = re.compile(
     r"^(?:(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]+|env|cross-env)\s+)*(?:"
-    r"(?:npm|pnpm|yarn|bun)\s+run\s+[\w:.-]+|"
+    r"(?:npm|pnpm|yarn|bun)\s+run\s+[\w:.-]+|bun\s+test\b|"
     r"(?:eslint|tsc|vitest|jest|mocha|playwright|pyright)\b|"
     r"prettier\b[^\n]*--check\b|next\s+(?:build|lint)\b|"
     r"(?:vite|webpack|rollup|tsup)\s+build\b|"
@@ -79,6 +79,24 @@ TEST_PATH_RE = re.compile(
     r"(?:^|/)(?:__tests__|tests?|specs?|e2e)/|"
     r"(?:^|/)[^/]+[._-](?:test|spec)\.[^/]+$|"
     r"(?:^|/)test[-_][^/]+\.[^/]+$",
+    re.I,
+)
+EXECUTABLE_CODE_EXTENSIONS = frozenset({
+    ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts",
+    ".svelte", ".vue", ".go", ".rs", ".swift", ".rb", ".java", ".kt", ".kts",
+    ".cs", ".php", ".c", ".cc", ".cpp", ".cxx", ".m", ".mm",
+})
+COVERAGE_EXCLUDED_PATH_RE = re.compile(
+    r"\.d\.[cm]?ts$|"
+    r"(?:^|/)conftest\.py$|"
+    r"(?:^|/)setup\.py$|"
+    r"\.(?:stories|story)\.[^/]+$|"
+    r"(?:^|/)(?:vitest|jest|setupTests?)\.setup\.[cm]?[jt]sx?$|"
+    r"(?:^|/)(?:vite|vitest|jest|playwright|next|nuxt|svelte|astro|tailwind|"
+    r"postcss|eslint|prettier|babel|webpack|rollup|tsup|esbuild|metro|capacitor|"
+    r"drizzle|prisma|knex|storybook|cypress|turbo|wrangler|sentry|commitlint|"
+    r"lint-staged|stylelint|uno|windi|remix|react-router|rsbuild|rspack|biome|"
+    r"oxlint)\.config\.[cm]?[jt]s$",
     re.I,
 )
 UI_PATH_RE = re.compile(
@@ -509,6 +527,7 @@ def javascript_units(
             "lint": ("lint",),
             "typecheck": ("typecheck", "type-check", "check:types"),
             "test": ("test:unit", "test"),
+            "coverage": ("test:coverage", "test:cov", "coverage"),
             "build": ("build",),
         }
         for category, names in preferred.items():
@@ -610,8 +629,12 @@ def capabilities(
         "wrangler.jsonc": "cloudflare-workers", "wmill.yaml": "windmill",
         "Dockerfile": "docker", "docker-compose.yml": "docker-compose",
         "compose.yml": "docker-compose", "playwright.config.ts": "playwright",
-        "playwright.config.js": "playwright", "vitest.config.ts": "vitest",
-        "jest.config.js": "jest", "drizzle.config.ts": "drizzle",
+        "playwright.config.js": "playwright",
+        "vitest.config.ts": "vitest", "vitest.config.js": "vitest",
+        "vitest.config.mjs": "vitest", "vitest.config.mts": "vitest",
+        "jest.config.js": "jest", "jest.config.ts": "jest",
+        "jest.config.mjs": "jest", "jest.config.cjs": "jest",
+        "drizzle.config.ts": "drizzle",
     }
     for path in walk_files(view, set(names)):
         kind = names[path.name]
@@ -726,6 +749,14 @@ def is_doc_path(path: str) -> bool:
 
 def is_test_path(path: str) -> bool:
     return bool(TEST_PATH_RE.search(path))
+
+
+def is_coverage_target_path(path: str) -> bool:
+    if is_test_path(path) or is_lockfile_path(path) or is_doc_path(path):
+        return False
+    if COVERAGE_EXCLUDED_PATH_RE.search(path):
+        return False
+    return Path(path).suffix.lower() in EXECUTABLE_CODE_EXTENSIONS
 
 
 def is_dotenv_secret_path(path: str) -> bool:
@@ -941,9 +972,9 @@ def _iter_untracked_text_files(root: Path) -> Iterable[tuple[str, bytes]]:
 def collect_secret_findings(
     root: Path, mode: str, changed: list[str], base: str | None,
     commit_ref: str | None, commit_parent: str | None,
+    deleted: set[str],
 ) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
-    deleted = _deleted_paths(root, mode, base, commit_ref, commit_parent)
     for path in changed:
         if path not in deleted and is_dotenv_secret_path(path):
             findings.append({"file": path, "line": 1, "type": "dotenv-file"})
@@ -1009,6 +1040,7 @@ def _parse_numstat_z(output: str) -> dict[str, tuple[int, int]]:
 def collect_diff_stats(
     root: Path, mode: str, changed: list[str], base: str | None,
     commit_ref: str | None, commit_parent: str | None,
+    deleted: set[str],
 ) -> dict[str, Any]:
     numstat_args = (
         "-c", "core.quotepath=false", "diff",
@@ -1059,6 +1091,10 @@ def collect_diff_stats(
         UI_PATH_RE.search(path) and not is_test_path(path) and not is_doc_path(path)
         for path in changed
     )
+    coverage_target_files = [
+        path for path in changed
+        if path not in deleted and is_coverage_target_path(path)
+    ]
     return {
         "files_changed": len(changed),
         "lines_added": total_added,
@@ -1069,6 +1105,8 @@ def collect_diff_stats(
         "docs_only": docs_only,
         "lockfile_only": lockfile_only,
         "has_ui_changes": has_ui_changes,
+        "coverage_target_files": coverage_target_files,
+        "has_executable_changes": bool(coverage_target_files),
     }
 
 
@@ -1133,12 +1171,13 @@ def discover(
         index_state = git_bytes(root, "ls-files", "--stage", "-z")
         index_fingerprint = hashlib.sha256(index_state).hexdigest()
 
+    deleted = _deleted_paths(root, effective_mode, selected_base, commit_ref, commit_parent)
     diff_check = collect_diff_check(root, effective_mode, selected_base, commit_ref, commit_parent)
     secret_findings = collect_secret_findings(
-        root, effective_mode, changed, selected_base, commit_ref, commit_parent,
+        root, effective_mode, changed, selected_base, commit_ref, commit_parent, deleted,
     )
     diff_stats = collect_diff_stats(
-        root, effective_mode, changed, selected_base, commit_ref, commit_parent,
+        root, effective_mode, changed, selected_base, commit_ref, commit_parent, deleted,
     )
     risk_tier, risk_reasons = classify_risk(changed, diff_stats)
     mixed = mixed_staged_files(root, effective_mode, changed)
@@ -1151,7 +1190,7 @@ def discover(
             else f"commit:{commit_ref or head}"
         )
         return {
-            "schema_version": 4, "root": str(root), "mode": effective_mode,
+            "schema_version": 5, "root": str(root), "mode": effective_mode,
             "requested_mode": mode, "preflight": True, "evidence_source": source,
             "base": selected_base, "commit": commit_ref,
             "head": head, "index_fingerprint": index_fingerprint,
@@ -1176,7 +1215,7 @@ def discover(
             )
     workflow_list = workflows(view)
     return {
-        "schema_version": 4, "root": str(root), "mode": effective_mode,
+        "schema_version": 5, "root": str(root), "mode": effective_mode,
         "requested_mode": mode, "evidence_source": view.source,
         "base": selected_base, "commit": view.ref if effective_mode == "commit" else None,
         "head": head, "index_fingerprint": index_fingerprint, "changed_files": changed,
