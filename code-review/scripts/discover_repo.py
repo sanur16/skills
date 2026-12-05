@@ -125,6 +125,33 @@ HIGH_RISK_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.I,
     )),
 )
+PACKAGE_DEPENDENCY_KEYS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+OBSERVABILITY_MANIFESTS = frozenset({
+    "package.json", "pyproject.toml", "requirements.txt", "requirements-dev.txt",
+    "Pipfile", "go.mod", "Cargo.toml", "Package.swift", "Podfile", "Gemfile",
+    "composer.json", "build.gradle", "build.gradle.kts", "pubspec.yaml",
+})
+OBSERVABILITY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("sentry", re.compile(
+        r"@sentry/|getsentry/|\bsentry[-_](?:sdk|go|cocoa|android|ruby|rails|laravel|flutter)\b|"
+        r"^\s*sentry\s*=",
+        re.I | re.M,
+    )),
+    ("posthog", re.compile(r"\bposthog\b", re.I)),
+    ("datadog", re.compile(r"\bdd-?trace\b|@datadog/|\bdatadog\b", re.I)),
+    ("opentelemetry", re.compile(r"\bopentelemetry\b", re.I)),
+    ("newrelic", re.compile(r"\bnew-?relic\b", re.I)),
+    ("bugsnag", re.compile(r"\bbugsnag\b", re.I)),
+    ("rollbar", re.compile(r"\brollbar\b", re.I)),
+    ("logrocket", re.compile(r"\blogrocket\b", re.I)),
+    ("highlight", re.compile(r"@highlight-run/|\bhighlight-io\b", re.I)),
+    ("axiom", re.compile(r"@axiomhq/|\bnext-axiom\b|\baxiom-py\b", re.I)),
+    ("betterstack", re.compile(r"@logtail/|\blogtail\b", re.I)),
+    ("logfire", re.compile(r"\blogfire\b", re.I)),
+    ("amplitude", re.compile(r"@amplitude/|\bamplitude\b", re.I)),
+    ("mixpanel", re.compile(r"\bmixpanel\b", re.I)),
+    ("segment", re.compile(r"@segment/|\banalytics-node\b", re.I)),
+)
 DIFF_CHECK_HEADER_RE = re.compile(
     r"^.+:\d+:\s+(?:leftover conflict marker|new blank line at EOF\.|"
     r"(?:trailing whitespace|space before tab in indent|indent with spaces|tab in indent|trailing CR)"
@@ -685,6 +712,28 @@ def capabilities(
     return sorted(result, key=lambda item: (item["kind"], item["evidence"]))
 
 
+def observability_tools(view: RepoView) -> list[dict[str, Any]]:
+    """Report error-tracking, analytics, and telemetry SDKs declared in dependency manifests."""
+    found: dict[str, list[str]] = {}
+    for manifest in walk_files(view, set(OBSERVABILITY_MANIFESTS)):
+        text = view.read_text(manifest)
+        if manifest.name == "package.json":
+            try:
+                data = json.loads(text)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(data, dict):
+                continue
+            text = "\n".join(
+                name for key in PACKAGE_DEPENDENCY_KEYS
+                if isinstance(data.get(key), dict) for name in data[key]
+            )
+        for tool, pattern in OBSERVABILITY_RULES:
+            if pattern.search(text):
+                found.setdefault(tool, []).append(rel(view.root, manifest))
+    return [{"tool": tool, "evidence": paths} for tool, paths in sorted(found.items())]
+
+
 def workflows(view: RepoView) -> list[dict[str, Any]]:
     root = view.root
     directory = root / ".github" / "workflows"
@@ -1190,7 +1239,7 @@ def discover(
             else f"commit:{commit_ref or head}"
         )
         return {
-            "schema_version": 5, "root": str(root), "mode": effective_mode,
+            "schema_version": 6, "root": str(root), "mode": effective_mode,
             "requested_mode": mode, "preflight": True, "evidence_source": source,
             "base": selected_base, "commit": commit_ref,
             "head": head, "index_fingerprint": index_fingerprint,
@@ -1215,7 +1264,7 @@ def discover(
             )
     workflow_list = workflows(view)
     return {
-        "schema_version": 5, "root": str(root), "mode": effective_mode,
+        "schema_version": 6, "root": str(root), "mode": effective_mode,
         "requested_mode": mode, "evidence_source": view.source,
         "base": selected_base, "commit": view.ref if effective_mode == "commit" else None,
         "head": head, "index_fingerprint": index_fingerprint, "changed_files": changed,
@@ -1230,6 +1279,7 @@ def discover(
             commands, key=lambda item: (item["cwd"], item["category"], item["command"]),
         ),
         "capabilities": caps, "workflows": workflow_list,
+        "observability": observability_tools(view),
     }
 
 

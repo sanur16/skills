@@ -27,6 +27,17 @@ discovery also returns `has_pr_ci` (`true` when any workflow has category
 as evidence and a default effort guide, not a blind ceiling — escalate upward
 when a small diff touches subtle concurrency, security, or financial logic.
 
+## Observability evidence
+
+Full discovery returns `observability`: one entry per error-tracking,
+analytics, or telemetry tool declared in a dependency manifest anywhere in the
+repository (for example
+`{"tool": "sentry", "evidence": ["apps/web/package.json"]}`). For
+`package.json` only dependency names count. Other manifests are matched as
+text. An entry shows the SDK is installed, not that it is initialised in the
+runtime a change runs in, so confirm initialisation before relying on it. An
+empty list means no supported tool was found; it is not permission to add one.
+
 ## Diff-coverage verification
 
 Run `scripts/check_diff_coverage.py --mode branch --base origin/<base> --report <path> --pretty`
