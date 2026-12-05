@@ -1,0 +1,4 @@
+interface:
+  display_name: "Viral Tweets"
+  short_description: "Write high-engagement tweets and X/Twitter threads"
+  default_prompt: "Use $viral-tweets to write a high-engagement tweet or thread for X/Twitter."
