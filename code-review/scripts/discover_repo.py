@@ -133,23 +133,23 @@ OBSERVABILITY_MANIFESTS = frozenset({
 })
 OBSERVABILITY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("sentry", re.compile(
-        r"@sentry/|getsentry/|\bsentry[-_](?:sdk|go|cocoa|android|ruby|rails|laravel|flutter)\b|"
-        r"^\s*sentry\s*=",
+        r"@sentry/|getsentry/|\bio\.sentry:|\bsentry/sentry|\bsentry[-_]\w+|"
+        r"^\s*pod\s+['\"]Sentry\b|^\s*sentry\s*=",
         re.I | re.M,
     )),
-    ("posthog", re.compile(r"\bposthog\b", re.I)),
-    ("datadog", re.compile(r"\bdd-?trace\b|@datadog/|\bdatadog\b", re.I)),
+    ("posthog", re.compile(r"\bposthog", re.I)),
+    ("datadog", re.compile(r"\bdd-?trace\b|@datadog/|\bdatadog", re.I)),
     ("opentelemetry", re.compile(r"\bopentelemetry\b", re.I)),
-    ("newrelic", re.compile(r"\bnew-?relic\b", re.I)),
-    ("bugsnag", re.compile(r"\bbugsnag\b", re.I)),
-    ("rollbar", re.compile(r"\brollbar\b", re.I)),
-    ("logrocket", re.compile(r"\blogrocket\b", re.I)),
+    ("newrelic", re.compile(r"\bnew-?relic", re.I)),
+    ("bugsnag", re.compile(r"\bbugsnag", re.I)),
+    ("rollbar", re.compile(r"\brollbar", re.I)),
+    ("logrocket", re.compile(r"\blogrocket", re.I)),
     ("highlight", re.compile(r"@highlight-run/|\bhighlight-io\b", re.I)),
     ("axiom", re.compile(r"@axiomhq/|\bnext-axiom\b|\baxiom-py\b", re.I)),
     ("betterstack", re.compile(r"@logtail/|\blogtail\b", re.I)),
     ("logfire", re.compile(r"\blogfire\b", re.I)),
-    ("amplitude", re.compile(r"@amplitude/|\bamplitude\b", re.I)),
-    ("mixpanel", re.compile(r"\bmixpanel\b", re.I)),
+    ("amplitude", re.compile(r"@amplitude/|\bamplitude", re.I)),
+    ("mixpanel", re.compile(r"\bmixpanel", re.I)),
     ("segment", re.compile(r"@segment/|\banalytics-node\b", re.I)),
 )
 DIFF_CHECK_HEADER_RE = re.compile(

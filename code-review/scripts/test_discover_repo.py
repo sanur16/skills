@@ -670,15 +670,23 @@ jobs:
         self.write("services/worker/pyproject.toml", '[project]\ndependencies = ["sentry-sdk>=2"]\n')
         self.write("services/cli/Cargo.toml", '[dependencies]\nsentry = "0.34"\n')
         self.write("services/plain/requirements.txt", "requests==2.32.0\n")
+        self.write("ios/Podfile", "pod 'Sentry', '~> 8.0'\n")
+        self.write("android/build.gradle", "implementation 'io.sentry:sentry-android:7.0.0'\n")
+        self.write("php/composer.json", '{"require": {"sentry/sentry-laravel": "^4.0"}}\n')
+        self.write("mobile/pubspec.yaml", "dependencies:\n  posthog_flutter: ^4.0.0\n  amplitude_flutter: ^3.0.0\n")
         self.write("src/feature.ts", "export const a = 1;\n")
         self.commit()
 
         profile = self.stage("src/feature.ts", "export const a = 2;\n")
         self.assertEqual(profile["observability"], [
+            {"tool": "amplitude", "evidence": ["mobile/pubspec.yaml"]},
             {"tool": "opentelemetry", "evidence": ["package.json"]},
-            {"tool": "posthog", "evidence": ["apps/api/package.json", "package.json"]},
+            {"tool": "posthog", "evidence": [
+                "apps/api/package.json", "mobile/pubspec.yaml", "package.json",
+            ]},
             {"tool": "sentry", "evidence": [
-                "package.json", "services/cli/Cargo.toml", "services/worker/pyproject.toml",
+                "android/build.gradle", "ios/Podfile", "package.json", "php/composer.json",
+                "services/cli/Cargo.toml", "services/worker/pyproject.toml",
             ]},
         ])
         preflight = discover(self.root, "staged", preflight=True)

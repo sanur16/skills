@@ -68,8 +68,11 @@ before writing tests so the instrumentation is covered by the Step 3 gate.
    changes must still **keep** existing instrumentation: a refactor that drops
    a `captureException`, analytics event, or log call is a regression.
 2. **Use the repository's existing stack.** Start from discovery's
-   `observability` list (tools found in dependency manifests), then find the
-   existing setup and conventions: initialisation files (`instrumentation.ts`,
+   `observability` list (SDKs found in dependency manifests). An empty list
+   does not mean there is no tool: some projects call a service over HTTP or
+   load it with a script tag, so also search source and config (`sentry`,
+   `posthog`, `DSN`, `POSTHOG_`, `wrangler.*`, `.env.example`) before treating
+   the project as having none. Then find the existing setup and conventions: initialisation files (`instrumentation.ts`,
    `sentry.*.config.*`, SDK `init` calls), wrappers (`captureError`,
    `lib/analytics`, a logger), event-name style, and PII rules. Call the wrappers
    rather than the SDK directly. Confirm the SDK is initialised in the runtime

@@ -36,7 +36,9 @@ repository (for example
 `package.json` only dependency names count. Other manifests are matched as
 text. An entry shows the SDK is installed, not that it is initialised in the
 runtime a change runs in, so confirm initialisation before relying on it. An
-empty list means no supported tool was found; it is not permission to add one.
+empty list means only that no supported SDK appears in a manifest: a project
+may still call a tool over HTTP or load it with a script tag, so search source
+and config before reporting a gap. It is never permission to add a tool.
 
 ## Diff-coverage verification
 
