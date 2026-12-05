@@ -23,6 +23,7 @@ Skills are auto-discovered the next time Claude Code starts.
 | [pr](./pr/) | Runs a repository-aware PR lifecycle: makes meaningful runtime changes observable with the repo's existing error-tracking and analytics tools, hits 100% feature test coverage and 100% passing tests, reviews, fixes, auto-merges on exact head, and verifies delivery and production signals. |
 | [code-review](./code-review/) | Runs fast mechanical preflight for commits, simplifies changed code inline, verifies 100% diff coverage, and runs a tiered adversarial review before merge. |
 | [code-simplify](./code-simplify/) | Performs behaviour-preserving simplification as the internal child of code-review. |
+| [viral-tweets](./viral-tweets/) | Writes high-engagement tweets and X/Twitter threads using proven hook, format, and thread frameworks in the user's own voice. |
 
 ## Contributing
 
