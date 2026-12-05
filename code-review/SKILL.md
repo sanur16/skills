@@ -143,6 +143,7 @@ warrants, such as subtle concurrency or core financial logic in a small diff):
 - exact frozen commit SHA / diff range, plus the **inline `git diff` verbatim**
   when under ~600 lines (or the exact diff command and changed-file list when
   larger);
+- discovery's `observability` list and, from `$pr`, its observability note;
 - fast-check and `check_diff_coverage.py` results already run (tell the
   reviewer **not** to re-run tests, `discover_repo.py`, or
   `check_diff_coverage.py`);
@@ -157,6 +158,13 @@ issues, or nested reviewers) and enforce a **P0–P2 blocking severity floor**:
   tests, assertion-free/tautological tests, skipped/disabled feature tests, or
   unjustified coverage-ignore pragmas (`P0`/`P1`/`P2`), with exact file/line
   evidence and the smallest appropriate fix.
+- Treat observability as reliability. When the repository has an
+  error-tracking, analytics, or logging stack (discovery `observability`, or
+  usage evident in its code or config), report new runtime paths that would fail in production without an error
+  report, log, or alertable signal (swallowed errors, uninstrumented jobs,
+  webhooks, or external calls), and dropped existing instrumentation. Report
+  secrets or raw PII sent to telemetry as a security finding. Do not report
+  missing instrumentation on light UI, copy, or docs changes.
 - Do **not** report style preferences, minor naming tweaks, speculative edge
   cases, pre-existing problems, or broad rewrites as blocking findings.
 

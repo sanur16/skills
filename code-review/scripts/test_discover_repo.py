@@ -637,7 +637,7 @@ jobs:
         self.git("add", "-A")
         profile = discover(self.root, "staged")
 
-        self.assertEqual(profile["schema_version"], 5)
+        self.assertEqual(profile["schema_version"], 6)
         self.assertEqual(profile["diff_stats"]["coverage_target_files"], ["src/feature.ts"])
         self.assertTrue(profile["diff_stats"]["has_executable_changes"])
         by_category = {item["category"]: item for item in profile["verification_commands"]}
@@ -657,6 +657,48 @@ jobs:
         docs_only = self.stage("README.md", "# Docs only\n")
         self.assertEqual(docs_only["diff_stats"]["coverage_target_files"], [])
         self.assertFalse(docs_only["diff_stats"]["has_executable_changes"])
+
+    def test_observability_tools_come_from_dependency_manifests(self) -> None:
+        self.write("package.json", json.dumps({
+            "description": "mixpanel is mentioned but not installed",
+            "dependencies": {"@sentry/nextjs": "^8.0.0", "posthog-js": "^1.0.0"},
+            "devDependencies": {"@opentelemetry/api": "^1.0.0"},
+        }))
+        self.write("apps/api/package.json", json.dumps({"dependencies": {"posthog-node": "^4.0.0"}}))
+        self.write("apps/broken/package.json", "{not json")
+        self.write("apps/list/package.json", "[]")
+        self.write("services/worker/pyproject.toml", '[project]\ndependencies = ["sentry-sdk>=2"]\n')
+        self.write("services/cli/Cargo.toml", '[dependencies]\nsentry = "0.34"\n')
+        self.write("services/plain/requirements.txt", "requests==2.32.0\n")
+        self.write("ios/Podfile", "pod 'Sentry', '~> 8.0'\n")
+        self.write("android/build.gradle", "implementation 'io.sentry:sentry-android:7.0.0'\n")
+        self.write("php/composer.json", '{"require": {"sentry/sentry-laravel": "^4.0"}}\n')
+        self.write("mobile/pubspec.yaml", "dependencies:\n  posthog_flutter: ^4.0.0\n  amplitude_flutter: ^3.0.0\n")
+        self.write("src/feature.ts", "export const a = 1;\n")
+        self.commit()
+
+        profile = self.stage("src/feature.ts", "export const a = 2;\n")
+        self.assertEqual(profile["observability"], [
+            {"tool": "amplitude", "evidence": ["mobile/pubspec.yaml"]},
+            {"tool": "opentelemetry", "evidence": ["package.json"]},
+            {"tool": "posthog", "evidence": [
+                "apps/api/package.json", "mobile/pubspec.yaml", "package.json",
+            ]},
+            {"tool": "sentry", "evidence": [
+                "android/build.gradle", "ios/Podfile", "package.json", "php/composer.json",
+                "services/cli/Cargo.toml", "services/worker/pyproject.toml",
+            ]},
+        ])
+        preflight = discover(self.root, "staged", preflight=True)
+        self.assertNotIn("observability", preflight)
+
+        self.git("reset", "--hard", "HEAD")
+        bare = tempfile.TemporaryDirectory()
+        self.addCleanup(bare.cleanup)
+        bare_root = Path(bare.name)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(bare_root)], check=True)
+        (bare_root / "package.json").write_text(json.dumps({"dependencies": {"react": "^19.0.0"}}))
+        self.assertEqual(discover(bare_root, "local")["observability"], [])
 
 
 if __name__ == "__main__":
