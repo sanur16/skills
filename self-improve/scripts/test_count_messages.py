@@ -1,9 +1,12 @@
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
-import subprocess
+import runpy
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from count_messages import count_messages
 
@@ -52,9 +55,10 @@ class CountMessagesTests(unittest.TestCase):
                 "[Historical user;", "Context handoff", " [T3 Code: scheduled task",
                 "Delegated task ", "# AGENTS.md", "Thanks <assistant_citations>",
                 "Thanks <t3_context", "Update on pull request "))),
-            {"type": "response_item", "payload": {"role": "assistant", "content": "wording"}},
+            {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": "wording"}},
             {"type": "event_msg", "payload": {"type": "user_message", "message": "wording"}},
             {"type": "user", "message": {"content": [{"type": "tool_result", "text": "wording"}]}},
+            {"type": "user", "message": {"content": None}},
             {"type": "user", "isMeta": True, "message": {"content": "wording"}},
             {"type": "USER_INPUT", "source": "USER_EXPLICIT",
              "content": "<USER_REQUEST><t3_code_instructions>wording<user_request>OK</user_request>"},
@@ -63,15 +67,30 @@ class CountMessagesTests(unittest.TestCase):
         )
         self.assertEqual(sum(count_messages([path], ["wording"]).values()), 0)
 
+    def run_cli(self, *args):
+        script = str(Path(__file__).with_name("count_messages.py"))
+        self.stdout, self.stderr = StringIO(), StringIO()
+        with patch.object(sys, "argv", [script, *args]):
+            with redirect_stdout(self.stdout), redirect_stderr(self.stderr):
+                runpy.run_path(script, run_name="__main__")
+
+    def test_cli_rejects_empty_terms_and_unreadable_files_without_printing_paths(self):
+        missing = str(self.root / "private-filename")
+        for term, reason in [(" ", "non-empty search phrase"), ("check", "Cannot read a transcript")]:
+            with self.subTest(term=term), self.assertRaises(SystemExit) as error:
+                self.run_cli("--contains", term, missing)
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn(reason, self.stderr.getvalue())
+            self.assertNotIn("private-filename", self.stderr.getvalue())
+            self.assertEqual(self.stdout.getvalue(), "")
+
     def test_cli_reports_only_counts_for_partial_file(self):
         path = self.write("sample", codex("private-id", "wording private-text"), None, {})
         with path.open("ab") as stream:
             stream.write(b'\n{"partial":')
-        result = subprocess.run([sys.executable, str(Path(__file__).with_name("count_messages.py")),
-                                 "--contains", "wording", str(path)],
-                                check=True, text=True, capture_output=True)
-        self.assertEqual(result.stderr, "")
-        self.assertEqual(json.loads(result.stdout), {
+        self.run_cli("--contains", "wording", str(path))
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(json.loads(self.stdout.getvalue()), {
             "unique_ids": 1, "duplicate_rows": 0, "rows_without_id": 0, "malformed_rows": 2,
         })
 
