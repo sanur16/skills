@@ -113,16 +113,7 @@ These rules apply to everything you write for Twitter:
 
 10. **Match the user's voice.** If they're casual, be casual. If they're technical, be technical. Don't impose a "Twitter guru" voice on someone who doesn't talk like that.
 
-## Algorithm Awareness
-
-Understanding platform mechanics helps you write content that gets distributed, not just posted.
-
-- **Engagement velocity matters most.** How quickly engagement accumulates in the first hour determines whether the algorithm amplifies your tweet beyond your followers. The "For You" feed is where viral reach happens.
-- **Replies > Reposts > Likes > Bookmarks** in terms of weight. Content that generates conversation gets the most algorithmic boost.
-- **Tweets with images or video get roughly 2x the algorithmic boost** of text-only posts.
-- **A tweet loses about half its remaining boost every 6 hours.** The first few hours are critical.
-- **Negative signals are devastating.** A single spam report applies roughly a -369x score penalty. Blocks and mutes also tank reach. Never write anything that reads as spam or engagement bait so obvious it gets reported.
-- **Threads get 63% more impressions on average** than single tweets because they increase time-on-post (dwell time), which the algorithm rewards.
+Avoid spam and engagement bait. Check the editorial limit by passing a JSON array of final posts on stdin to `python3 scripts/check_length.py`. It counts Unicode characters, including numbering. Check platform-specific weighting separately before posting.
 
 ## Output Format
 
