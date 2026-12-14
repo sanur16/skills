@@ -35,9 +35,6 @@ python3 <skill-dir>/scripts/discover_repo.py --mode staged --preflight --pretty
 python3 <skill-dir>/scripts/discover_repo.py --mode <mode> [--base <ref>] [--commit <ref>] --pretty
 ```
 
-Read `diff_check`, `secret_findings`, `mixed_staged_files`, `diff_stats`,
-`risk_tier`, `worktree_divergence`, and `instructions` from that single output.
-
 - **Secrets stop-gate:** If `secret_findings` is non-empty, stop immediately
   before any commit or reviewer handoff and report only each finding's file,
   line, and credential type. Never reproduce a suspected secret in output.
@@ -70,13 +67,7 @@ Do not omit semantic files merely because they are generated: lockfiles,
 migrations, schemas, policies, manifests, generated clients, and deployment
 configuration remain reviewable.
 
-Run [`../code-simplify/SKILL.md`](../code-simplify/SKILL.md) **inline in the
-current agent** (do not spawn a separate subagent for simplification). Skip
-simplification when:
-- `diff_stats.docs_only` or `diff_stats.lockfile_only` is true, or the change is
-  pure generated output;
-- `diff_stats.non_test_loc < 30`;
-- the change is a fix commit or Round 2+ (`delta`) pass.
+Run [code-simplify](../code-simplify/SKILL.md) inline only when discovery returns `simplify_candidate: true`. Skip generated-only output, fix commits and delta reviews.
 
 If simplification edits files, review the edits, reject unnecessary churn, and
 refresh discovery on the updated target before proceeding.
@@ -107,11 +98,8 @@ Split safe validation into two phases so review and slow tests overlap:
      python3 <skill-dir>/scripts/check_diff_coverage.py \
        --mode <mode> [--base <ref>] [--commit <ref>] --report <report-path> --pretty
      ```
-     Require `passed: true` (100% changed executable lines, 100% changed
-     branches when reported, zero unreported executable files, zero newly added
-     coverage-ignore pragmas) and zero failed or skipped feature tests.
-2. **Slow proof in parallel with the reviewer**: once the target commit/tree is
-   frozen and fast checks + diff coverage pass at 100%, launch the read-only
+     Require `passed: true`. For branch review, require `verified_head` to equal the reviewed commit. Verify zero failed or skipped feature tests separately.
+2. Once the target is frozen and fast checks and coverage pass, launch the read-only
    adversarial reviewer AND run remaining full/`safe_expensive` checks (full
    suites, builds, headless browser checks — all passing at 100%) concurrently.
 
@@ -128,8 +116,7 @@ directly in the parent agent).
 Choose reviewer effort from `risk_tier` (escalate upward whenever judgment
 warrants, such as subtle concurrency or core financial logic in a small diff):
 
-- `trivial` (`non_test_loc <= 40`, `<= 3` files, no `risk_reasons`): launch one
-  fast/lighter read-only reviewer model or medium-effort pass.
+- `trivial`: use one fast read-only reviewer or a medium-effort pass.
 - `standard`: launch one strong read-only adversarial reviewer.
 - `high_risk` (auth/security, billing/payments, migrations, deploy/infra, or
   explicit panel request): launch one strong read-only adversarial reviewer;

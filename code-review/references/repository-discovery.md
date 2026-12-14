@@ -13,10 +13,7 @@ inspect the divergence before choosing a command manually.
 ## Preflight and risk signals
 
 Run `--preflight` for fast mechanical commit gates (`staged` or `local` mode).
-It skips full manifest and capability walks and exits `1` when `diff_check.ok`
-is false or `secret_findings` is non-empty, while still printing structured
-JSON. `secret_findings` reports only `file`, `line`, and `type` — never raw
-credential values.
+Report findings by location and type only. Never expose a credential.
 
 Both full discovery and `--preflight` return `diff_stats` (including
 `coverage_target_files` and `has_executable_changes`), `mixed_staged_files`,
@@ -46,21 +43,7 @@ Run `scripts/check_diff_coverage.py --mode branch --base origin/<base> --report 
 (strictly read-only; `--report` is repeatable for monorepos or split suites) to
 verify 100% diff-scoped coverage on changed executable production files.
 
-- Auto-detects LCOV, Cobertura XML, `coverage.py` JSON, Istanbul/V8
-  `coverage-final.json`, and Go `coverprofile` reports, and merges multiple
-  reports cleanly.
-- Fails (exit `1`, `passed: false`) when changed executable lines or reported
-  changed branches are below `100%`, when any changed executable source file is
-  absent from the coverage report or has an empty report entry
-  (`unreported_files`), when a coverage-target file differs between disk and
-  the frozen `branch`/`commit`/`staged` tree (`worktree_divergence`), or when
-  newly added coverage-ignore pragmas (`# pragma: no cover`, `istanbul ignore`,
-  `v8 ignore`, `c8 ignore`, `node:coverage disable`, `LCOV_EXCL_*`,
-  `#[coverage(off)]`) or excluded changed lines appear in the diff.
-- Returns `applicable: false, passed: true` (exit `0`) when no executable
-  production code changed (for example docs-only, lockfile-only, test-only, or
-  pure comment/TypeScript type-only edits).
-- Exits `2` on invalid git refs, missing files, or corrupt/unrecognized reports.
+Use default thresholds and enable branch measurement where supported. A diagnostic run with relaxed settings cannot establish merge readiness. Fix uncovered paths or report the blocker.
 
 ## Command classes
 
