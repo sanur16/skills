@@ -1230,7 +1230,11 @@ def discover(
     )
     risk_tier, risk_reasons = classify_risk(changed, diff_stats)
     mixed = mixed_staged_files(root, effective_mode, changed)
-    preflight_ok = bool(diff_check["ok"] and not secret_findings)
+    preflight_ok = bool(diff_check["ok"] and not secret_findings and not mixed)
+    simplify_candidate = (
+        not preflight and effective_mode != "staged" and diff_stats["non_test_loc"] >= 30
+        and not diff_stats["docs_only"] and not diff_stats["lockfile_only"]
+    )
 
     if preflight:
         source = (
@@ -1246,7 +1250,7 @@ def discover(
             "changed_files": changed, "mixed_staged_files": mixed,
             "diff_check": diff_check, "secret_findings": secret_findings,
             "diff_stats": diff_stats, "risk_tier": risk_tier,
-            "risk_reasons": risk_reasons, "preflight_ok": preflight_ok,
+            "risk_reasons": risk_reasons, "preflight_ok": preflight_ok, "simplify_candidate": simplify_candidate,
         }
 
     view = RepoView.create(root, effective_mode, commit)
@@ -1271,7 +1275,7 @@ def discover(
         "mixed_staged_files": mixed, "worktree_divergence": divergence,
         "diff_check": diff_check, "secret_findings": secret_findings,
         "diff_stats": diff_stats, "risk_tier": risk_tier,
-        "risk_reasons": risk_reasons, "preflight_ok": preflight_ok,
+        "risk_reasons": risk_reasons, "preflight_ok": preflight_ok, "simplify_candidate": simplify_candidate,
         "has_pr_ci": any(item["category"] == "pr_validation" for item in workflow_list),
         "instructions": instruction_files(view, changed),
         "units": sorted(units, key=lambda item: (item["ecosystem"], item["path"])),

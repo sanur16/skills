@@ -472,6 +472,29 @@ jobs:
         )
         self.assertFalse(profile2["preflight_ok"])
 
+    def test_mixed_only_blocks_preflight_without_touching_either_version(self):
+        self.write("a.js", "original\n")
+        self.commit()
+        self.write("a.js", "staged\n")
+        self.git("add", "a.js")
+        self.write("a.js", "local\n")
+        result = discover(self.root, "staged", preflight=True)
+        self.assertTrue(result["diff_check"]["ok"])
+        self.assertEqual(result["secret_findings"], [])
+        self.assertEqual(result["mixed_staged_files"], ["a.js"])
+        self.assertFalse(result["preflight_ok"])
+        self.assertEqual(self.git("show", ":a.js").strip(), "staged")
+        self.assertEqual((self.root / "a.js").read_text(), "local\n")
+
+    def test_simplification_eligibility(self):
+        self.write("a.js", "initial\n")
+        self.commit()
+        for count, expected in ((28, False), (29, True)):
+            self.write("a.js", "run();\n" * count)
+            self.assertEqual(discover(self.root, "local")["simplify_candidate"], expected)
+        self.git("add", "a.js")
+        self.assertFalse(discover(self.root, "staged", preflight=True)["simplify_candidate"])
+
     def test_diff_check_and_mixed_staged_files_and_cli_preflight_exit(self) -> None:
         self.write("app.js", "export const a = 1;\n")
         self.commit()
