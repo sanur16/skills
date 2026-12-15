@@ -93,6 +93,11 @@ class DiffCoverageTests(unittest.TestCase):
                 encoding="utf-8",
             )
             res = check_diff_coverage(self.root, mode="branch", base="main", reports=[passing])
+            self.assertEqual(res["verified_head"], self.git("rev-parse", "HEAD").strip())
+            for option in ({"allow_exclusions": True}, {"min_line": 75}, {"min_branch": 90},
+                           {"exclude_globs": ["src/*.ts"]}):
+                relaxed = check_diff_coverage(self.root, base="main", reports=[passing], **option)
+                self.assertIsNone(relaxed["verified_head"])
             self.assertTrue(res["passed"])
             self.assertEqual(res["summary"]["line_coverage_pct"], 100.0)
             self.assertEqual(res["summary"]["branch_coverage_pct"], 100.0)

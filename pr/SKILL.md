@@ -163,20 +163,7 @@ test coverage and 100% passing tests on the feature being merged:
         python3 <code-review-dir>/scripts/check_diff_coverage.py \
           --mode branch --base origin/<base> --report <report-path> --pretty
         ```
-        Require `passed: true`:
-        - **100.0% diff line coverage** (`line_coverage_pct == 100.0`);
-        - **100.0% diff branch coverage** (`branch_coverage_pct == 100.0`)
-          whenever the runner reports branch data (enable branch coverage flags
-          when supported);
-        - **`unreported_files: []`** and **`worktree_divergence: []`** (every
-          changed executable file is exercised, present in the report, and
-          matches the frozen `HEAD`);
-        - **`coverage_exclusions: []` and `excluded_changed_lines_count: 0`**
-          (never add `istanbul ignore`, `v8 ignore`, `c8 ignore`,
-          `# pragma: no cover`, `LCOV_EXCL_*`, or similar pragmas to fake 100%
-          — test the branch or remove genuinely dead code; if an unavoidable
-          runtime-unreachable guard truly exists, escalate instead of silently
-          ignoring it).
+        Require the checker to exit successfully with `verified_head` equal to the reviewed commit. Enable branch coverage where supported. Never bypass a failure with exclusions or relaxed flags. Escalate genuinely unreachable cases.
      5. Require **100% test pass rate** on that exact committed `HEAD`: zero
         failures, zero errors, and zero skipped/disabled/todo/xfail tests added
         or left in the feature's tests to make the suite green.
@@ -261,11 +248,7 @@ Immediately before merging:
 1. Record the locally reviewed and tested `HEAD` SHA and confirm the PR head
    matches it.
 2. Confirm no unresolved human-requested change remains.
-3. **Confirm 100% diff coverage passed on this exact `HEAD` SHA**
-   (`check_diff_coverage.py` exited `0` with `passed: true`, 100% changed
-   executable lines, 100% changed branches where reported, 0 unreported
-   executable files, and 0 new coverage exclusions — or `applicable: false` when
-   no executable code changed).
+3. Confirm Step 3 coverage proof still matches the PR head, or record why there were no executable changes.
 4. **Confirm 100% test pass rate on this exact `HEAD` SHA** across the feature's
    tests and every required local verification suite (zero failures, zero
    errors, zero skipped/disabled new-feature tests).

@@ -15,10 +15,7 @@ files and task intent in context.
 Respect the parent review's requested edit mode. When it requests a read-only
 pass, make no edits and return only scoped simplification suggestions.
 
-Skip simplification when any of the following apply:
-- the parent review is in `lightweight` (`staged`) or `delta` (Round 2+) mode;
-- the diff is a small fix commit or under 30 non-test changed lines;
-- the change is prose/docs-only, lockfile-only, or pure generated output.
+Use the parent review’s simplification decision. Skip standalone work.
 
 1. Read applicable repository instructions and the full changed files (when not
    already in context).

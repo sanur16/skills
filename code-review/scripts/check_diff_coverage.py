@@ -838,6 +838,12 @@ def check_diff_coverage(
         )
 
     passed = not failure_reasons
+    # Diagnostic runs with relaxed options or a moving checkout are not PR proof.
+    verified_head = (
+        head if passed and mode == "branch" and head and not globs and not allow_exclusions
+        and min_line == min_branch == 100.0
+        and git(root, "rev-parse", "HEAD", allow_failure=True).strip() == head else None
+    )
     return {
         "schema_version": 1,
         "root": str(root),
@@ -847,6 +853,7 @@ def check_diff_coverage(
         "head": head,
         "applicable": applicable,
         "passed": passed,
+        "verified_head": verified_head,
         "thresholds": {"min_line": min_line, "min_branch": min_branch},
         "reports": report_meta,
         "summary": {
