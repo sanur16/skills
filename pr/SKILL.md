@@ -1,6 +1,6 @@
 ---
 name: pr
-description: "Run the complete pull-request lifecycle: inspect the active repository, preflight commits, simplify once inline, make meaningful runtime changes observable in production with the repository's existing error-tracking, analytics, and logging tools, achieve 100% test coverage and 100% passing tests across the new feature first, run one whole-branch adversarial review in parallel with full repository validation, automatically fix accepted findings while maintaining 100% coverage and pass rate, squash-merge on the exact reviewed head, delete the branch, and verify established delivery and production signals. Use when the user says /pr, asks to create, publish, land, merge, or complete a pull request, or requests the full PR workflow."
+description: "Run the full PR lifecycle: preflight, simplify, add observability, reach 100% test coverage, run adversarial review, fix findings, squash-merge, and verify. Use for /pr or full PR workflows."
 ---
 
 # PR
