@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: "Run a repository-aware, tiered adversarial review of staged, local, commit, branch, or delta changes; discover safe validation commands, simplify changed code inline when warranted, automatically fix credible in-scope findings, and converge cleanly. Use when explicitly requested for code review, for fast pre-commit preflight, or as the review child of $pr."
+description: "Run a repo-aware adversarial code review of staged, local, commit, branch, or delta changes, auto-fix credible findings, or run fast preflight checks."
 ---
 
 # Code Review

@@ -1,6 +1,6 @@
 ---
 name: viral-tweets
-description: Write high-engagement viral tweets and Twitter/X threads. Use this skill whenever the user wants to write a tweet, craft a Twitter post, create a thread, write content for X/Twitter, brainstorm tweet ideas, improve an existing tweet's engagement potential, or create social media copy specifically for Twitter/X. Also trigger when the user mentions "tweet", "thread", "post for X", "Twitter content", wants help with their X/Twitter presence, or asks for something "punchy" or "shareable" in a social media context. Do NOT use for other social media platforms like Instagram captions, LinkedIn posts, or Facebook content unless the user specifically asks for Twitter/X format.
+description: "Write or punch up high-engagement tweets and X/Twitter threads. Trigger for tweets, X posts, or threads (not LinkedIn, Instagram, or Facebook)."
 ---
 
 # Viral Tweets Skill
