@@ -1,6 +1,6 @@
 ---
 name: code-simplify
-description: "Simplify only the code changed by the current task while preserving behaviour, public contracts, and repository conventions. Use only when explicitly invoked by $code-review as its inline simplification pass."
+description: "Simplify only the code changed by the current task while preserving behaviour and contracts. Run inline only when invoked by $code-review."
 ---
 
 # Code Simplify
