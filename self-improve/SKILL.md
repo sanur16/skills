@@ -24,7 +24,7 @@ Before counting a repeated user request, run the [message counter](scripts/count
 python3 scripts/count_messages.py --contains "check wording" first.jsonl second.jsonl
 ```
 
-Verify dates and independent incidents in the original conversations. Several messages can concern one incident. Check `rows_without_id` and `malformed_rows` separately before drawing conclusions. Never count unverified rows as repeats.
+Missing Antigravity message IDs are resolved read-only from T3's local `statev2.sqlite` when present (`--t3-db` / `--no-t3-db`). Verify dates and independent incidents in the original conversations. Several messages can concern one incident. Check `rows_without_id` and `malformed_rows` separately before drawing conclusions. Never count unverified rows as repeats.
 
 ## Filter and route
 
