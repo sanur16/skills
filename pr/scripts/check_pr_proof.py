@@ -23,6 +23,7 @@ def check_pr_proof(
     base: str | None = None,
     discovery_path: Path | None = None,
     coverage_json_path: Path | None = None,
+    coverage_evidence_path: Path | None = None,
     coverage_reports: list[Path] | None = None,
     require_coverage: bool = False,
     junit_paths: list[Path] | None = None,
@@ -40,6 +41,7 @@ def check_pr_proof(
         expected_head=expected_head,
         discovery_path=discovery_path,
         coverage_json_path=coverage_json_path,
+        coverage_evidence_path=coverage_evidence_path,
         coverage_reports=coverage_reports,
         require_coverage=require_coverage,
         junit_paths=junit_paths,
@@ -60,6 +62,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--discovery", type=Path, help="Path to JSON output from discover_repo.py")
     parser.add_argument("--coverage-json", type=Path, help="Path to JSON output from check_diff_coverage.py")
     parser.add_argument(
+        "--coverage-evidence", type=Path,
+        help="Path to coverage evidence manifest JSON from record_coverage_evidence.py",
+    )
+    parser.add_argument(
         "--coverage-report", action="append", default=[], type=Path,
         help="Coverage report path to verify live via check_diff_coverage.py (repeatable)",
     )
@@ -79,6 +85,7 @@ def main(argv: list[str] | None = None) -> int:
             base=args.base,
             discovery_path=args.discovery,
             coverage_json_path=args.coverage_json,
+            coverage_evidence_path=args.coverage_evidence,
             coverage_reports=args.coverage_report or None,
             require_coverage=args.require_coverage,
             junit_paths=args.junit or None,

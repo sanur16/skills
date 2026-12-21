@@ -7,7 +7,7 @@ description: "Run the PR lifecycle: preflight, observability, risk-tiered proof,
 
 Own the full PR lifecycle with risk-tiered proof, production observability, cross-provider review, exact-head squash-merge, and post-merge delivery checks. Use `$code-review` as the single review child (it runs `$code-simplify` inline when warranted).
 
-Child skills may be hidden from the skill list — load by path: `$code-review` is [`../code-review/SKILL.md`](../code-review/SKILL.md) and `$code-simplify` is [`../code-simplify/SKILL.md`](../code-simplify/SKILL.md). Bundled helpers live in `../code-review/scripts/` (`discover_repo.py`) and `scripts/check_pr_proof.py`.
+Child skills may be hidden from the skill list — load by path: `$code-review` is [`../code-review/SKILL.md`](../code-review/SKILL.md) and `$code-simplify` is [`../code-simplify/SKILL.md`](../code-simplify/SKILL.md). Bundled helpers live in `../code-review/scripts/` (`discover_repo.py`, `record_coverage_evidence.py`, `check_diff_coverage.py`) and `scripts/check_pr_proof.py`.
 
 ## Modes
 
@@ -42,11 +42,12 @@ Run fast safe static checks first (lint, typecheck, schema/dry-run) and fix obvi
 
 - **High-risk or core runtime changes** (`risk_tier == high_risk`, observability instrumentation, billing/payments, auth/permissions, data writes/migrations/syncs, APIs/webhooks, background jobs, or when the user asks for strict coverage):
   1. Write or extend meaningful automated tests asserting real contracts, state transitions, and failure modes.
-  2. Commit with `lightweight` preflight, then run `$code-review` Section 3's coverage gate via `scripts/check_pr_proof.py`:
+  2. Commit with `lightweight` preflight, record fresh coverage evidence on the clean committed `HEAD`, then run `$code-review` Section 3's coverage gate via `scripts/check_pr_proof.py`:
      ```bash
-     python3 <skill-dir>/scripts/check_pr_proof.py --base origin/<base> --expected-head <reviewed-sha> --require-coverage --coverage-report <path> --junit <path> --pretty
+     python3 <code-review-dir>/scripts/record_coverage_evidence.py --base origin/<base> --report <path> --output <manifest.json> -- <test-coverage-command>
+     python3 <skill-dir>/scripts/check_pr_proof.py --base origin/<base> --expected-head <reviewed-sha> --require-coverage --coverage-evidence <manifest.json> --junit <path> --pretty
      ```
-     Stop and report any tooling gap rather than silently waiving.
+     Fix uncovered paths or report any tooling gap directly.
 - **Standard or light changes** (UI polish, layout/copy tweaks, narrow bug fixes, light glue code):
   1. Prove every change directly (before/after repro, app/browser check) and verify passing tests via `scripts/check_pr_proof.py --expected-head <reviewed-sha>` (`--help` lists supported report formats).
   2. Keep a permanent automated test **only** when it guards against a realistic regression that existing checks miss — delete throwaway repro scripts/tests and record `Tests kept: none` alongside the direct proof.

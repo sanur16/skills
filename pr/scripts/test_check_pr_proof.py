@@ -12,8 +12,10 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "code-review" / "scripts"))
 
 from check_pr_proof import check_pr_proof, main
+from record_coverage_evidence import record_coverage_evidence
 
 
 class PrProofTests(unittest.TestCase):
@@ -60,7 +62,8 @@ class PrProofTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             full_cov = tmp_dir / "full.json"
-            full_cov.write_text(json.dumps({
+            full_manifest = tmp_dir / "full-evidence.json"
+            full_payload = json.dumps({
                 "files": {
                     "src/calc.py": {
                         "executed_lines": [1, 2, 3, 4],
@@ -69,9 +72,21 @@ class PrProofTests(unittest.TestCase):
                         "missing_branches": [],
                     },
                 },
-            }), encoding="utf-8")
+            })
+            record_coverage_evidence(
+                self.root,
+                [
+                    sys.executable, "-c",
+                    "from pathlib import Path; import sys; Path(sys.argv[1]).write_text(sys.argv[2], encoding='utf-8')",
+                    str(full_cov), full_payload,
+                ],
+                reports=[full_cov],
+                output=full_manifest,
+                base="main",
+            )
             low_cov = tmp_dir / "low.json"
-            low_cov.write_text(json.dumps({
+            low_manifest = tmp_dir / "low-evidence.json"
+            low_payload = json.dumps({
                 "files": {
                     "src/calc.py": {
                         "executed_lines": [1, 2, 4],
@@ -80,7 +95,18 @@ class PrProofTests(unittest.TestCase):
                         "missing_branches": [[2, 3]],
                     },
                 },
-            }), encoding="utf-8")
+            })
+            record_coverage_evidence(
+                self.root,
+                [
+                    sys.executable, "-c",
+                    "from pathlib import Path; import sys; Path(sys.argv[1]).write_text(sys.argv[2], encoding='utf-8')",
+                    str(low_cov), low_payload,
+                ],
+                reports=[low_cov],
+                output=low_manifest,
+                base="main",
+            )
 
             junit_ok = tmp_dir / "ok.xml"
             junit_ok.write_text(
@@ -109,13 +135,22 @@ class PrProofTests(unittest.TestCase):
                 "numPendingTests": 1, "numTodoTests": 0,
             }), encoding="utf-8")
 
-            # Happy path: exact reviewed HEAD + 100% diff coverage + 100% passing tests
+            # Happy path: exact reviewed HEAD + verified coverage evidence + 100% passing tests
             ok = check_pr_proof(
+                self.root, base="main", expected_head=reviewed_sha,
+                coverage_evidence_path=full_manifest, require_coverage=True, junit_paths=[junit_ok],
+            )
+            self.assertTrue(ok["passed"], ok["failure_reasons"])
+            self.assertTrue(ok["coverage"]["evidence_verified"])
+            self.assertEqual(ok["coverage"]["verified_head"], reviewed_sha)
+
+            # Deliberate failure 0: unverified raw coverage report cannot satisfy PR merge proof
+            fail_unverified = check_pr_proof(
                 self.root, base="main", expected_head=reviewed_sha,
                 coverage_reports=[full_cov], require_coverage=True, junit_paths=[junit_ok],
             )
-            self.assertTrue(ok["passed"], ok["failure_reasons"])
-            self.assertEqual(ok["coverage"]["verified_head"], reviewed_sha)
+            self.assertFalse(fail_unverified["passed"])
+            self.assertTrue(any("evidence manifest" in r for r in fail_unverified["failure_reasons"]))
 
             # Deliberate failure 1: missing --expected-head
             no_head = check_pr_proof(
@@ -127,7 +162,7 @@ class PrProofTests(unittest.TestCase):
             # Deliberate failure 2: low coverage (< 100% line/branch)
             fail_cov = check_pr_proof(
                 self.root, base="main", expected_head=reviewed_sha,
-                coverage_reports=[low_cov], require_coverage=True, junit_paths=[junit_ok],
+                coverage_evidence_path=low_manifest, require_coverage=True, junit_paths=[junit_ok],
             )
             self.assertFalse(fail_cov["passed"])
             self.assertTrue(any("coverage:" in r for r in fail_cov["failure_reasons"]))
@@ -135,7 +170,7 @@ class PrProofTests(unittest.TestCase):
             # Deliberate failure 3: failed test in JUnit XML
             fail_test = check_pr_proof(
                 self.root, base="main", expected_head=reviewed_sha,
-                coverage_reports=[full_cov], require_coverage=True, junit_paths=[junit_fail],
+                coverage_evidence_path=full_manifest, require_coverage=True, junit_paths=[junit_fail],
             )
             self.assertFalse(fail_test["passed"])
             self.assertTrue(any("failed test" in r for r in fail_test["failure_reasons"]))
@@ -143,14 +178,14 @@ class PrProofTests(unittest.TestCase):
             # Deliberate failure 4: unexpected skipped test (JUnit XML and Vitest JSON)
             fail_skip_junit = check_pr_proof(
                 self.root, base="main", expected_head=reviewed_sha,
-                coverage_reports=[full_cov], require_coverage=True, junit_paths=[junit_skip],
+                coverage_evidence_path=full_manifest, require_coverage=True, junit_paths=[junit_skip],
             )
             self.assertFalse(fail_skip_junit["passed"])
             self.assertTrue(any("unexpected skipped test" in r for r in fail_skip_junit["failure_reasons"]))
 
             fail_skip_vitest = check_pr_proof(
                 self.root, base="main", expected_head=reviewed_sha,
-                coverage_reports=[full_cov], require_coverage=True, test_json_paths=[vitest_pending],
+                coverage_evidence_path=full_manifest, require_coverage=True, test_json_paths=[vitest_pending],
             )
             self.assertFalse(fail_skip_vitest["passed"])
             self.assertTrue(any("unexpected skipped test" in r for r in fail_skip_vitest["failure_reasons"]))
@@ -163,14 +198,21 @@ class PrProofTests(unittest.TestCase):
             self.assertTrue(any("test proof is required" in r for r in fail_missing["failure_reasons"]))
             self.assertTrue(any("coverage proof is required" in r for r in fail_missing["failure_reasons"]))
 
-            # Deliberate failure 6: stale commit (HEAD advanced after review)
+            # Deliberate failure 6: stale commit (HEAD advanced after review) + stale evidence manifest
             self.write("src/calc.py", "def add(a, b):\n    return a + b\n")
-            self.commit("follow-up")
+            new_head = self.commit("follow-up")
             fail_stale = check_pr_proof(
                 self.root, base="main", expected_head=reviewed_sha, junit_paths=[junit_ok],
             )
             self.assertFalse(fail_stale["passed"])
             self.assertTrue(any("does not match expected reviewed commit" in r for r in fail_stale["failure_reasons"]))
+
+            fail_stale_manifest = check_pr_proof(
+                self.root, base="main", expected_head=new_head,
+                coverage_evidence_path=full_manifest, require_coverage=True, junit_paths=[junit_ok],
+            )
+            self.assertFalse(fail_stale_manifest["passed"])
+            self.assertTrue(any("evidence commit" in r for r in fail_stale_manifest["failure_reasons"]))
 
             # CLI exit code check
             out = io.StringIO()

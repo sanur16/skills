@@ -168,6 +168,7 @@ def check_proof(
     expected_index_fingerprint: str | None = None,
     discovery_path: Path | None = None,
     coverage_json_path: Path | None = None,
+    coverage_evidence_path: Path | None = None,
     coverage_reports: list[Path] | None = None,
     require_coverage: bool = False,
     junit_paths: list[Path] | None = None,
@@ -182,8 +183,8 @@ def check_proof(
         raise ValueError(f"Unsupported mode: {mode}")
     if allowed_skips < 0:
         raise ValueError("allowed_skips must be non-negative")
-    if coverage_json_path and coverage_reports:
-        raise ValueError("Pass either --coverage-json or --coverage-report, not both")
+    if coverage_json_path and (coverage_reports or coverage_evidence_path):
+        raise ValueError("Pass either --coverage-json or --coverage-evidence/--coverage-report, not both")
 
     root = git_root(start)
     failure_reasons: list[str] = []
@@ -292,13 +293,15 @@ def check_proof(
 
     # 3. Coverage gate verification (mode-specific identity)
     cov_result: dict[str, Any] | None = None
-    if coverage_reports:
+    if coverage_evidence_path is not None or coverage_reports:
         cov_result = check_diff_coverage(
             root,
             mode=mode,
             base=selected_base if mode == "branch" else base,
             commit=commit,
-            reports=coverage_reports,
+            reports=coverage_reports or [],
+            evidence=coverage_evidence_path,
+            require_evidence=coverage_evidence_path is not None,
         )
     elif coverage_json_path is not None:
         loaded = json.loads(coverage_json_path.read_text(encoding="utf-8", errors="replace"))
@@ -307,7 +310,7 @@ def check_proof(
         cov_result = loaded
     elif require_coverage:
         failure_reasons.append(
-            "coverage proof is required but neither --coverage-json nor --coverage-report was provided"
+            "coverage proof is required but none of --coverage-evidence, --coverage-json, or --coverage-report was provided"
         )
 
     coverage_summary: dict[str, Any] | None = None
@@ -317,6 +320,7 @@ def check_proof(
             "mode": cov_result.get("mode"),
             "passed": cov_result.get("passed"),
             "applicable": cov_result.get("applicable"),
+            "evidence_verified": cov_result.get("evidence_verified"),
             "verified_head": cov_result.get("verified_head"),
             "commit": cov_result.get("commit"),
             "thresholds": thresholds,
@@ -344,10 +348,14 @@ def check_proof(
 
         # Mode-specific coverage proof identity (verified_head is branch-mode only)
         if mode == "branch":
+            if cov_result.get("applicable") is not False and cov_result.get("evidence_verified") is not True:
+                failure_reasons.append(
+                    "branch mode coverage proof requires a verified evidence manifest (--coverage-evidence from record_coverage_evidence.py)"
+                )
             verified_head = cov_result.get("verified_head")
             if not verified_head:
                 failure_reasons.append(
-                    "branch mode coverage proof is missing verified_head (diagnostic or relaxed run)"
+                    "branch mode coverage proof is missing verified_head (diagnostic, unverified, or relaxed run)"
                 )
             elif verified_head != head:
                 failure_reasons.append(
@@ -427,6 +435,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--discovery", type=Path, help="Path to JSON output from discover_repo.py")
     parser.add_argument("--coverage-json", type=Path, help="Path to JSON output from check_diff_coverage.py")
     parser.add_argument(
+        "--coverage-evidence", type=Path,
+        help="Path to coverage evidence manifest JSON from record_coverage_evidence.py",
+    )
+    parser.add_argument(
         "--coverage-report", action="append", default=[], type=Path,
         help="Coverage report path to verify live via check_diff_coverage.py (repeatable)",
     )
@@ -452,6 +464,7 @@ def main(argv: list[str] | None = None) -> int:
             expected_index_fingerprint=args.expected_index_fingerprint,
             discovery_path=args.discovery,
             coverage_json_path=args.coverage_json,
+            coverage_evidence_path=args.coverage_evidence,
             coverage_reports=args.coverage_report or None,
             require_coverage=args.require_coverage,
             junit_paths=args.junit or None,
