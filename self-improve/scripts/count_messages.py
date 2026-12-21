@@ -53,7 +53,7 @@ def user_message(row):
         body = body.removeprefix("<USER_REQUEST>").partition("</USER_REQUEST>")[0]
         if "<user_request>" in body:
             body = body.partition("<user_request>")[2].partition("</user_request>")[0]
-    text = body.strip().partition("<assistant_citations>")[0].partition("<t3_context")[0]
+    text = _normalize_text(body)
     if text and not text.startswith(EXCLUDED):
         return provider, key, text
 
@@ -243,7 +243,7 @@ def count_messages(paths, phrases, t3_db=None, *, lazy_t3_db=False):
         return resolver
 
     if t3_db is not None and not lazy_t3_db:
-        resolver = _T3MessageResolver(t3_db)
+        get_resolver()
 
     try:
         for path in dict.fromkeys(paths):
