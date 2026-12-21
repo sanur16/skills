@@ -274,19 +274,23 @@ class CountMessagesTests(unittest.TestCase):
                 "{}",
             )],
             messages=[
+                ("msg-clear", "thread-tie", "user", "2026-12-17T09:00:00Z",
+                 json.dumps({"createdBy": "user", "text": "fresh session tie"})),
                 ("msg-t1", "thread-tie", "user", "2026-12-17T10:00:00Z",
                  json.dumps({"createdBy": "user", "text": "fresh session tie"})),
                 ("msg-t2", "thread-tie", "user", "2026-12-17T10:00:10Z",
                  json.dumps({"createdBy": "user", "text": "fresh session tie"})),
             ],
         )
+        # The 09:00 request has an unambiguous match; only the 10:00:05 tie stays unverified.
         compact, _ = self.write_agy_logs(
             conv_id,
-            antigravity("fresh session tie", "2026-12-17T10:00:05Z", step_index=0),
+            antigravity("fresh session tie", "2026-12-17T09:00:01Z", step_index=0),
+            antigravity("fresh session tie", "2026-12-17T10:00:05Z", step_index=10),
         )
         self.assertEqual(
             count_messages([compact], ["fresh session"], t3_db=db),
-            {"unique_ids": 0, "duplicate_rows": 0, "rows_without_id": 1, "malformed_rows": 0},
+            {"unique_ids": 1, "duplicate_rows": 0, "rows_without_id": 1, "malformed_rows": 0},
         )
 
     def test_antigravity_t3_db_rejects_out_of_window_or_unmapped_paths(self):

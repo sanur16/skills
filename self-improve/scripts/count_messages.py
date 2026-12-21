@@ -121,20 +121,17 @@ def _match_events_to_candidates(events, candidates):
         return {}
 
     k_len, m_len = len(timed_events), len(timed_candidates)
-    # State: (matched_count, total_abs_delta, is_tied, assignment_tuple)
+    # State: (matched_count, total_abs_delta, common_pairs_frozenset)
     # Higher matched_count wins; ties break on lower total_abs_delta.
-    empty = (0, 0.0, False, ())
+    # Equal optimal states intersect their pairs so only unambiguous matches survive.
+    empty = (0, 0.0, frozenset())
     dp = [[empty] * (m_len + 1) for _ in range(k_len + 1)]
 
     def combine(best, option):
-        if best is None:
-            return option
         if option[0] > best[0] or (option[0] == best[0] and option[1] < best[1]):
             return option
         if option[0] == best[0] and option[1] == best[1]:
-            if option[3] == best[3]:
-                return (best[0], best[1], best[2] and option[2], best[3])
-            return (best[0], best[1], True, best[3])
+            return (best[0], best[1], best[2] & option[2])
         return best
 
     for i in range(1, k_len + 1):
@@ -147,16 +144,12 @@ def _match_events_to_candidates(events, candidates):
                 matched = (
                     prev[0] + 1,
                     prev[1] + abs(row_ts - message_ts),
-                    prev[2],
-                    prev[3] + ((event_key, message_id),),
+                    prev[2] | {(event_key, message_id)},
                 )
                 best = combine(best, matched)
             dp[i][j] = best
 
-    _, _, is_tied, pairs = dp[k_len][m_len]
-    if is_tied:
-        return {}
-    return dict(pairs)
+    return dict(dp[k_len][m_len][2])
 
 
 class _T3MessageResolver:
