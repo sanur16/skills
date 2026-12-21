@@ -22,6 +22,10 @@ Use `scripts/discover_repo.py` to gather evidence without turning detection into
 - Never run `mutation` commands during code review.
 - Before running a `contextual` command, inspect repository documentation and confirm the caller's existing authority.
 
+## Diff-coverage evidence
+
+Record coverage runs on the clean reviewed commit with `scripts/record_coverage_evidence.py --base origin/<base> --report <path> --output <manifest.json> -- <test-coverage-command>`, then pass `--coverage-evidence <manifest.json>` to `scripts/check_proof.py` (or `--evidence <manifest.json> --require-evidence` to `scripts/check_diff_coverage.py`). Merge proof (`verified_head`) on executable diffs requires a verified manifest matching the clean `HEAD` commit and report SHA-256 fingerprints.
+
 ## Capability evidence
 
 Configuration proves that a capability exists; it does not prove that it is the active deployment path. Require supporting repository instructions, existing workflow behaviour, or provider linkage before treating a capability as CD.

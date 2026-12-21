@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_diff_coverage import check_diff_coverage
 from check_proof import check_proof, main
 from discover_repo import discover
+from record_coverage_evidence import record_coverage_evidence
 
 
 class ModeProofTests(unittest.TestCase):
@@ -56,19 +57,47 @@ class ModeProofTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             cov_report = tmp_dir / "cov.json"
-            cov_report.write_text(json.dumps({
+            manifest_path = tmp_dir / "evidence.json"
+            payload = json.dumps({
                 "files": {"app.py": {"executed_lines": [1, 2], "missing_lines": []}},
-            }), encoding="utf-8")
-            cov_data = check_diff_coverage(self.root, mode="branch", base="main", reports=[cov_report])
+            })
+            record_coverage_evidence(
+                self.root,
+                [
+                    sys.executable, "-c",
+                    "from pathlib import Path; import sys; Path(sys.argv[1]).write_text(sys.argv[2], encoding='utf-8')",
+                    str(cov_report), payload,
+                ],
+                reports=[cov_report],
+                output=manifest_path,
+                base="main",
+            )
+            cov_data = check_diff_coverage(
+                self.root, mode="branch", base="main", evidence=manifest_path, require_evidence=True,
+            )
             cov_json = tmp_dir / "cov_result.json"
             cov_json.write_text(json.dumps(cov_data), encoding="utf-8")
 
-            # Valid branch proof passes
+            # Valid branch proof passes via recorded evidence manifest or verified coverage JSON
             ok = check_proof(
                 self.root, mode="branch", base="main", expected_head=head_1,
                 coverage_json_path=cov_json, tests_passed=3,
             )
             self.assertTrue(ok["passed"], ok["failure_reasons"])
+            ok_live = check_proof(
+                self.root, mode="branch", base="main", expected_head=head_1,
+                coverage_evidence_path=manifest_path, tests_passed=3,
+            )
+            self.assertTrue(ok_live["passed"], ok_live["failure_reasons"])
+
+            # Deliberate failure 0: raw unverified report without evidence manifest fails branch proof
+            fail_unverified = check_proof(
+                self.root, mode="branch", base="main", expected_head=head_1,
+                coverage_reports=[cov_report], tests_passed=3,
+            )
+            self.assertFalse(fail_unverified["passed"])
+            self.assertTrue(any("evidence manifest" in r for r in fail_unverified["failure_reasons"]))
+            self.assertTrue(any("verified_head" in r for r in fail_unverified["failure_reasons"]))
 
             # Deliberate failure 1: missing verified_head (e.g. diagnostic/relaxed run)
             no_vh = dict(cov_data, verified_head=None)
@@ -277,6 +306,7 @@ class ModeProofTests(unittest.TestCase):
             relaxed_cov.write_text(json.dumps({
                 "mode": "branch",
                 "passed": True,
+                "evidence_verified": True,
                 "verified_head": head,
                 "thresholds": {"min_line": 80.0, "min_branch": 100.0},
                 "excluded_by_arg": ["gen/*"],

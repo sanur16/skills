@@ -7,6 +7,7 @@ import argparse
 import ast
 import dis
 import fnmatch
+import hashlib
 import json
 import posixpath
 import re
@@ -54,6 +55,22 @@ COVERAGE_PRAGMA_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("lcov-excl", re.compile(r"(?://|/\*|#)\s*(?:LCOV|GCOVR)_EXCL_(?:LINE|START|BR_LINE|BR_START)\b")),
     ("rust-coverage-off", re.compile(r"#\[[^\]]*(?:coverage\(off\)|tarpaulin::skip)")),
 )
+EVIDENCE_SCHEMA_VERSION = 1
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def file_fingerprint(path: Path) -> tuple[bytes, str, int]:
+    raw = path.read_bytes()
+    return raw, hashlib.sha256(raw).hexdigest(), len(raw)
+
+
+def canonical_report_path(path: Path, root: Path) -> str:
+    resolved = path.resolve()
+    resolved_root = root.resolve()
+    try:
+        return resolved.relative_to(resolved_root).as_posix()
+    except ValueError:
+        return str(resolved)
 
 
 @dataclass
@@ -369,8 +386,7 @@ def _materialize_go_blocks(fc: FileCoverage, view: RepoView, resolved_path: str)
         _set_max(fc.lines, line_no, 0 if any(c == 0 for c in counts) else min(counts))
 
 
-def parse_report(report_path: Path) -> tuple[str, dict[str, FileCoverage], list[str]]:
-    text = report_path.read_text(encoding="utf-8", errors="replace")
+def parse_report_text(text: str, report_path: Path) -> tuple[str, dict[str, FileCoverage], list[str]]:
     stripped = text.lstrip()
     if not stripped:
         raise ValueError(f"Empty coverage report: {report_path}")
@@ -408,6 +424,11 @@ def parse_report(report_path: Path) -> tuple[str, dict[str, FileCoverage], list[
         raise ValueError(f"Unrecognized coverage report format: {report_path}")
     except (AttributeError, KeyError, IndexError, TypeError) as error:
         raise ValueError(f"Malformed coverage report {report_path}: {error}") from error
+
+
+def parse_report(report_path: Path) -> tuple[str, dict[str, FileCoverage], list[str]]:
+    text = report_path.read_text(encoding="utf-8", errors="replace")
+    return parse_report_text(text, report_path)
 
 
 def _discover_go_modules(view: RepoView) -> list[tuple[str, str]]:
@@ -655,6 +676,163 @@ def find_coverage_exclusions(
     return exclusions
 
 
+def _resolve_manifest_report_path(raw_path: str, root: Path) -> Path:
+    candidate = Path(raw_path)
+    return candidate.resolve() if candidate.is_absolute() else (root / candidate).resolve()
+
+
+def _validate_evidence_manifest(
+    evidence_path: Path,
+    root: Path,
+    mode: str,
+    target_commit: str | None,
+    target_tree: str | None,
+    explicit_reports: list[Path],
+) -> tuple[bool, list[str], list[Path], dict[Path, tuple[bytes, str, int]]]:
+    errors: list[str] = []
+    cached_files: dict[Path, tuple[bytes, str, int]] = {}
+    try:
+        raw_manifest = evidence_path.read_text(encoding="utf-8")
+    except OSError as error:
+        return False, [f"coverage evidence manifest could not be read: {evidence_path} ({error})"], explicit_reports, cached_files
+
+    try:
+        manifest = json.loads(raw_manifest)
+    except json.JSONDecodeError as error:
+        return False, [f"coverage evidence manifest is invalid JSON: {evidence_path} ({error})"], explicit_reports, cached_files
+
+    if not isinstance(manifest, dict):
+        return False, [f"coverage evidence manifest must be a JSON object: {evidence_path}"], explicit_reports, cached_files
+
+    schema_version = manifest.get("schema_version")
+    if type(schema_version) is not int or schema_version != EVIDENCE_SCHEMA_VERSION:
+        errors.append(
+            f"coverage evidence manifest schema_version must be {EVIDENCE_SCHEMA_VERSION}, got {schema_version!r}"
+        )
+
+    exit_code = manifest.get("exit_code")
+    if type(exit_code) is not int or exit_code != 0:
+        errors.append(f"coverage evidence manifest requires exit_code 0, got {exit_code!r}")
+
+    command = manifest.get("command")
+    if not isinstance(command, list) or not command or not all(isinstance(part, str) and part for part in command):
+        errors.append("coverage evidence manifest must record a non-empty command list")
+
+    recorded_at = manifest.get("recorded_at")
+    if not isinstance(recorded_at, str) or not recorded_at.strip():
+        errors.append("coverage evidence manifest must record a recorded_at timestamp")
+
+    manifest_root = manifest.get("root")
+    if manifest_root is not None:
+        if not isinstance(manifest_root, str) or not manifest_root.strip():
+            errors.append("coverage evidence manifest root must be a non-empty path string")
+        elif Path(manifest_root).resolve() != root.resolve():
+            errors.append(
+                f"coverage evidence manifest belongs to repository {manifest_root}, expected {root}"
+            )
+
+    git_dirty = manifest.get("git_dirty")
+    if type(git_dirty) is not bool:
+        errors.append("coverage evidence manifest must include a boolean git_dirty field")
+    elif git_dirty:
+        dirty_paths = manifest.get("dirty_paths")
+        detail = (
+            f" ({', '.join(dirty_paths[:5])})"
+            if isinstance(dirty_paths, list) and dirty_paths and all(isinstance(p, str) for p in dirty_paths)
+            else ""
+        )
+        errors.append(f"coverage evidence was recorded on a dirty working tree{detail}")
+
+    if mode in ("staged", "local"):
+        errors.append(
+            f"coverage evidence manifests verify committed trees (branch or commit mode), not {mode} mode"
+        )
+
+    manifest_head = manifest.get("git_head")
+    if not isinstance(manifest_head, str) or not manifest_head.strip():
+        errors.append("coverage evidence manifest must record git_head")
+    elif not target_commit:
+        errors.append(f"cannot verify coverage evidence git_head in {mode} mode without a target commit")
+    elif manifest_head != target_commit:
+        errors.append(
+            f"coverage evidence commit {manifest_head} does not match checked {mode} commit {target_commit}"
+        )
+
+    manifest_tree = manifest.get("git_tree")
+    if manifest_tree is not None:
+        if not isinstance(manifest_tree, str) or not manifest_tree.strip():
+            errors.append("coverage evidence manifest git_tree must be a non-empty string")
+        elif target_tree and manifest_tree != target_tree:
+            errors.append(
+                f"coverage evidence tree {manifest_tree} does not match checked commit tree {target_tree}"
+            )
+
+    raw_reports = manifest.get("reports")
+    manifest_entries: dict[Path, dict[str, Any]] = {}
+    ordered_manifest_paths: list[Path] = []
+    if not isinstance(raw_reports, list) or not raw_reports:
+        errors.append("coverage evidence manifest must list at least one coverage report")
+    else:
+        for idx, item in enumerate(raw_reports):
+            if not isinstance(item, dict):
+                errors.append(f"coverage evidence manifest reports[{idx}] must be an object")
+                continue
+            item_path = item.get("path")
+            item_sha = item.get("sha256")
+            item_size = item.get("size_bytes")
+            if not isinstance(item_path, str) or not item_path.strip():
+                errors.append(f"coverage evidence manifest reports[{idx}] is missing path")
+                continue
+            if not isinstance(item_sha, str) or not SHA256_RE.match(item_sha):
+                errors.append(f"coverage evidence manifest reports[{idx}] has invalid sha256")
+                continue
+            if type(item_size) is not int or item_size < 0:
+                errors.append(f"coverage evidence manifest reports[{idx}] has invalid size_bytes")
+                continue
+            resolved_item = _resolve_manifest_report_path(item_path, root)
+            if resolved_item in manifest_entries:
+                prev = manifest_entries[resolved_item]
+                if prev["sha256"] != item_sha or prev["size_bytes"] != item_size:
+                    errors.append(f"coverage evidence manifest has conflicting entries for {item_path}")
+                continue
+            manifest_entries[resolved_item] = {
+                "path": item_path,
+                "sha256": item_sha,
+                "size_bytes": item_size,
+            }
+            ordered_manifest_paths.append(resolved_item)
+
+    selected_reports = list(explicit_reports) if explicit_reports else list(ordered_manifest_paths)
+    if explicit_reports and manifest_entries:
+        for report_path in explicit_reports:
+            resolved_rep = report_path.resolve()
+            if resolved_rep not in manifest_entries:
+                errors.append(
+                    f"coverage report path is not recorded in evidence manifest: {canonical_report_path(report_path, root)}"
+                )
+
+    for report_path in selected_reports:
+        resolved_rep = report_path.resolve()
+        expected = manifest_entries.get(resolved_rep)
+        if expected is None:
+            continue
+        if not resolved_rep.is_file():
+            errors.append(
+                f"recorded coverage report is missing: {canonical_report_path(report_path, root)}"
+            )
+            continue
+        raw_bytes, actual_sha, actual_size = file_fingerprint(resolved_rep)
+        if actual_size != expected["size_bytes"] or actual_sha != expected["sha256"]:
+            errors.append(
+                f"coverage report fingerprint mismatch (stale or modified after test run): "
+                f"{canonical_report_path(report_path, root)}"
+            )
+            continue
+        cached_files[resolved_rep] = (raw_bytes, actual_sha, actual_size)
+
+    return not errors, errors, selected_reports, cached_files
+
+
 def check_diff_coverage(
     start: Path,
     mode: str = "branch",
@@ -665,6 +843,8 @@ def check_diff_coverage(
     min_branch: float = 100.0,
     exclude_globs: list[str] | None = None,
     allow_exclusions: bool = False,
+    evidence: Path | None = None,
+    require_evidence: bool = False,
 ) -> dict[str, Any]:
     root = git_root(start)
     selected_base = base
@@ -679,6 +859,12 @@ def check_diff_coverage(
     )
     commit_parent = _commit_parent(root, commit_ref) if commit_ref else None
     head = git(root, "rev-parse", "HEAD", allow_failure=True).strip() or None
+    target_commit = commit_ref if mode == "commit" else head
+    target_tree = (
+        git(root, "rev-parse", f"{target_commit}^{{tree}}", allow_failure=True).strip() or None
+        if target_commit
+        else None
+    )
     deleted = _deleted_paths(root, mode, selected_base, commit_ref, commit_parent)
     changed_lines_by_file = collect_changed_lines(root, mode, selected_base, commit_ref, commit_parent)
     view = RepoView.create(root, mode, commit)
@@ -696,7 +882,17 @@ def check_diff_coverage(
 
     divergent_targets = sorted(set(worktree_divergence(root, mode, view.ref)) & set(target_files))
 
-    report_paths = reports or []
+    explicit_reports = list(reports or [])
+    evidence_verified = False
+    evidence_errors: list[str] = []
+    verified_report_bytes: dict[Path, tuple[bytes, str, int]] = {}
+    if evidence is not None:
+        evidence_verified, evidence_errors, report_paths, verified_report_bytes = _validate_evidence_manifest(
+            evidence, root, mode, target_commit, target_tree, explicit_reports,
+        )
+    else:
+        report_paths = explicit_reports
+
     report_meta: list[dict[str, Any]] = []
     merged: dict[str, FileCoverage] = {}
     root_prefixes = tuple(dict.fromkeys([
@@ -706,11 +902,26 @@ def check_diff_coverage(
     go_modules = _discover_go_modules(view)
 
     for report_path in report_paths:
-        fmt, raw_files, source_roots = parse_report(report_path)
+        resolved_report = report_path.resolve()
+        if evidence is not None:
+            if resolved_report not in verified_report_bytes:
+                # Skip reports that failed evidence manifest validation; evidence_errors already explains why.
+                continue
+            raw_bytes, digest, size_bytes = verified_report_bytes[resolved_report]
+            fmt, raw_files, source_roots = parse_report_text(
+                raw_bytes.decode("utf-8", errors="replace"), report_path,
+            )
+        else:
+            raw_bytes, digest, size_bytes = file_fingerprint(report_path)
+            fmt, raw_files, source_roots = parse_report_text(
+                raw_bytes.decode("utf-8", errors="replace"), report_path,
+            )
         report_meta.append({
             "path": str(report_path),
             "format": fmt,
             "files_in_report": len(raw_files),
+            "sha256": digest,
+            "size_bytes": size_bytes,
         })
         rel_dirs = _report_rel_ancestors(report_path, root)
         for raw_file, fc in raw_files.items():
@@ -798,6 +1009,19 @@ def check_diff_coverage(
         or divergent_targets
     )
 
+    if require_evidence and evidence is None and applicable:
+        evidence_errors.append(
+            "coverage evidence manifest is required (--evidence <manifest.json> from record_coverage_evidence.py)"
+        )
+
+    head_unchanged = bool(head) and git(root, "rev-parse", "HEAD", allow_failure=True).strip() == head
+    if evidence is not None and mode == "branch" and not head_unchanged:
+        evidence_verified = False
+        evidence_errors.append("repository HEAD changed while verifying coverage evidence")
+
+    if evidence_errors:
+        failure_reasons.extend(evidence_errors)
+
     if divergent_targets:
         failure_reasons.append(
             f"{len(divergent_targets)} coverage-target file(s) differ between working tree and frozen {mode} target"
@@ -838,11 +1062,19 @@ def check_diff_coverage(
         )
 
     passed = not failure_reasons
-    # Diagnostic runs with relaxed options or a moving checkout are not PR proof.
+    # Merge proof for executable changes requires cryptographic report provenance
+    # recorded against the exact clean HEAD commit, with strict default thresholds.
+    provenance_ok = evidence_verified if applicable else (evidence_verified or evidence is None)
     verified_head = (
-        head if passed and mode == "branch" and head and not globs and not allow_exclusions
+        head
+        if passed
+        and mode == "branch"
+        and head_unchanged
+        and provenance_ok
+        and not globs
+        and not allow_exclusions
         and min_line == min_branch == 100.0
-        and git(root, "rev-parse", "HEAD", allow_failure=True).strip() == head else None
+        else None
     )
     return {
         "schema_version": 1,
@@ -854,6 +1086,10 @@ def check_diff_coverage(
         "applicable": applicable,
         "passed": passed,
         "verified_head": verified_head,
+        "evidence": str(evidence) if evidence is not None else None,
+        "evidence_required": require_evidence,
+        "evidence_verified": evidence_verified,
+        "evidence_errors": evidence_errors,
         "thresholds": {"min_line": min_line, "min_branch": min_branch},
         "reports": report_meta,
         "summary": {
@@ -890,6 +1126,14 @@ def main(argv: list[str] | None = None) -> int:
         "--report", action="append", default=[],
         help="Path to coverage report (LCOV, Cobertura XML, coverage.py JSON, Istanbul JSON, Go coverprofile). Repeatable.",
     )
+    parser.add_argument(
+        "--evidence",
+        help="Path to coverage evidence manifest generated by record_coverage_evidence.py",
+    )
+    parser.add_argument(
+        "--require-evidence", action="store_true",
+        help="Fail when changed executable code is checked without a verified coverage evidence manifest",
+    )
     parser.add_argument("--min-line", type=float, default=100.0, help="Minimum diff line coverage %% (default: 100)")
     parser.add_argument("--min-branch", type=float, default=100.0, help="Minimum diff branch coverage %% (default: 100)")
     parser.add_argument(
@@ -913,6 +1157,8 @@ def main(argv: list[str] | None = None) -> int:
             min_branch=args.min_branch,
             exclude_globs=args.exclude,
             allow_exclusions=args.allow_exclusions,
+            evidence=Path(args.evidence) if args.evidence else None,
+            require_evidence=args.require_evidence,
         )
     except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
         print(json.dumps({"error": str(error)}))
