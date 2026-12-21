@@ -44,12 +44,11 @@ Run [`../code-simplify/SKILL.md`](../code-simplify/SKILL.md) inline only when `s
 Use discovery output as evidence, not blind authority (see [`references/repository-discovery.md`](references/repository-discovery.md)). Never auto-run `contextual` or `mutation` commands, never run frozen-target commands over a divergent worktree without isolating a snapshot, and don't install dependencies unless missing and non-destructive.
 
 1. Run fast safe static checks first (lint, typecheck, schema/dry-run) and fix compile/type/lint failures before spending reviewer turns.
-2. **Diff coverage gate:** When `diff_stats.has_executable_changes` is true and the change is **`high_risk`**, touches core runtime/data/auth/billing/observability paths, or the caller requested strict coverage, run tests with coverage and verify **100% diff coverage** and **100% pass rate** on the exact reviewed commit:
+2. **Diff coverage and mode proof:** When `diff_stats.has_executable_changes` is true and the change is **`high_risk`**, touches core runtime/data/auth/billing/observability paths, or the caller requested strict coverage, run tests with branch coverage and verify the mode's proof contract (see `check_proof.py --help` and `discover_repo.py --describe`; `verified_head` applies only in `branch` mode):
    ```bash
-   python3 <skill-dir>/scripts/check_diff_coverage.py \
-     --mode <mode> [--base <ref>] [--commit <ref>] --report <report-path> --pretty
+   python3 <skill-dir>/scripts/check_proof.py --mode <mode> --require-coverage --coverage-report <path> --require-tests --junit <path> --pretty
    ```
-   Require `passed: true`, `verified_head == HEAD`, and zero skipped/failed feature tests. For `trivial` or `standard` UI/glue changes, verify with direct live proof and existing suites at 100% pass — do not force brittle mock-heavy unit tests.
+   For `trivial` or `standard` UI/glue changes, verify with direct live proof and existing suites at 100% pass — do not force brittle mock-heavy unit tests.
 3. Launch the read-only reviewer **in parallel** with slower full suites or headless browser checks. Key all passed results to the exact SHA/tree so callers don't duplicate work.
 
 ## 4. Run a cross-provider adversarial review

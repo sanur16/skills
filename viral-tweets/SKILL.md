@@ -78,8 +78,8 @@ Read `references/formats.md` for detailed templates and examples for each format
 
 | Format | Best For | Length |
 |---|---|---|
-| Single tweet (standalone) | Hot takes, observations, one-liners, quotes | Under 280 chars (ideally under 200) |
-| Single tweet (extended) | Mini-stories, frameworks, short lists | Up to 280 chars, dense with value |
+| Single tweet (standalone) | Hot takes, observations, one-liners, quotes | Ideally under 200 chars |
+| Single tweet (extended) | Mini-stories, frameworks, short lists | Dense with value |
 | Thread (5-10 tweets) | Tutorials, case studies, listicles, deep dives | 7 tweets is the sweet spot |
 | Thread (long, 10-15+) | Comprehensive guides, epic stories | Only if every tweet earns its place |
 
@@ -113,7 +113,7 @@ These rules apply to everything you write for Twitter:
 
 10. **Match the user's voice.** If they're casual, be casual. If they're technical, be technical. Don't impose a "Twitter guru" voice on someone who doesn't talk like that.
 
-Avoid spam and engagement bait. Check the editorial limit by passing a JSON array of final posts on stdin to `python3 scripts/check_length.py`. It counts Unicode characters, including numbering. Check platform-specific weighting separately before posting.
+Avoid spam and engagement bait. Validate final posts (JSON array on stdin) with `python3 scripts/check_length.py`. Check platform-specific weighting separately before posting.
 
 ## Output Format
 
@@ -121,7 +121,7 @@ When delivering tweets to the user, present them clearly:
 
 **For single tweets:** Write the tweet text, then a brief note on why it works (which emotional trigger, which hook pattern, what makes it shareable). Offer 2-3 variations if the user hasn't specified a tight direction.
 
-**For threads:** Number each tweet (1/, 2/, etc.). Include a note on the hook strategy for tweet 1, and flag the CTA/closing strategy for the final tweet. Keep each tweet under 280 characters.
+**For threads:** Number each tweet (1/, 2/, etc.). Include a note on the hook strategy for tweet 1, and flag the CTA/closing strategy for the final tweet.
 
 **Always offer to adjust.** After presenting options, ask if the voice/tone feels right, if they want it punchier or more measured, or if there's a different angle they'd prefer.
 

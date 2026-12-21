@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from discover_repo import classify_command, discover
+from discover_repo import classify_command, describe_schema, discover, main as discover_main
 
 
 class RepositoryDiscoveryTests(unittest.TestCase):
@@ -722,6 +722,37 @@ jobs:
         subprocess.run(["git", "init", "-q", "-b", "main", str(bare_root)], check=True)
         (bare_root / "package.json").write_text(json.dumps({"dependencies": {"react": "^19.0.0"}}))
         self.assertEqual(discover(bare_root, "local")["observability"], [])
+
+    def test_describe_schema_matches_runtime_fields_and_runs_outside_git_repo(self) -> None:
+        self.write("src/app.py", "X = 1\n")
+        self.commit()
+        full = self.stage("src/app.py", "X = 2\n")
+        preflight = discover(self.root, "staged", preflight=True)
+
+        schema = describe_schema()
+        self.assertEqual(schema["schema_version"], full["schema_version"])
+        self.assertEqual(set(schema["preflight_fields"]), set(preflight))
+        self.assertEqual(set(schema["full_fields"]), set(full))
+        self.assertEqual(set(schema["diff_stats_fields"]), set(full["diff_stats"]))
+        self.assertEqual(
+            set(schema["command_classes"]),
+            {"safe", "safe_expensive", "contextual", "mutation", "unavailable"},
+        )
+        self.assertTrue(schema["mode_proof_requirements"]["branch"]["coverage_verified_head_required"])
+        self.assertFalse(schema["mode_proof_requirements"]["commit"]["coverage_verified_head_required"])
+        self.assertFalse(schema["mode_proof_requirements"]["staged"]["coverage_verified_head_required"])
+        self.assertFalse(schema["mode_proof_requirements"]["local"]["coverage_verified_head_required"])
+
+        # CLI --describe works even when --root is not a git repository
+        non_git = tempfile.TemporaryDirectory()
+        self.addCleanup(non_git.cleanup)
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = discover_main(["--root", non_git.name, "--describe", "--pretty"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(buf.getvalue()), schema)
 
 
 if __name__ == "__main__":

@@ -24,3 +24,7 @@ class LengthTests(unittest.TestCase):
             self.assertEqual(json.loads(out.getvalue()), [4])
         with patch.object(sys, "stdin", io.StringIO('[""]')), self.assertRaisesRegex(SystemExit, "Post 1"):
             runpy.run_path(path, run_name="__main__")
+        with patch.object(sys, "stdin", io.StringIO(json.dumps(["a" * 280]))), self.assertRaisesRegex(
+            SystemExit, "1 to 279 characters"
+        ):
+            runpy.run_path(path, run_name="__main__")

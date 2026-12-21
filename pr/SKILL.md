@@ -7,7 +7,7 @@ description: "Run the PR lifecycle: preflight, observability, risk-tiered proof,
 
 Own the full PR lifecycle with risk-tiered proof, production observability, cross-provider review, exact-head squash-merge, and post-merge delivery checks. Use `$code-review` as the single review child (it runs `$code-simplify` inline when warranted).
 
-Child skills may be hidden from the skill list — load by path: `$code-review` is [`../code-review/SKILL.md`](../code-review/SKILL.md) and `$code-simplify` is [`../code-simplify/SKILL.md`](../code-simplify/SKILL.md). Bundled helpers live in `../code-review/scripts/` (`discover_repo.py`, `check_diff_coverage.py`).
+Child skills may be hidden from the skill list — load by path: `$code-review` is [`../code-review/SKILL.md`](../code-review/SKILL.md) and `$code-simplify` is [`../code-simplify/SKILL.md`](../code-simplify/SKILL.md). Bundled helpers live in `../code-review/scripts/` (`discover_repo.py`) and `scripts/check_pr_proof.py`.
 
 ## Modes
 
@@ -42,14 +42,13 @@ Run fast safe static checks first (lint, typecheck, schema/dry-run) and fix obvi
 
 - **High-risk or core runtime changes** (`risk_tier == high_risk`, observability instrumentation, billing/payments, auth/permissions, data writes/migrations/syncs, APIs/webhooks, background jobs, or when the user asks for strict coverage):
   1. Write or extend meaningful automated tests asserting real contracts, state transitions, and failure modes.
-  2. Commit test/code updates with `lightweight` preflight, then verify **100% diff coverage** and **100% passing tests** (zero failures, zero skipped/disabled new tests) on the exact committed `HEAD`:
+  2. Commit with `lightweight` preflight, then run `$code-review` Section 3's coverage gate via `scripts/check_pr_proof.py`:
      ```bash
-     python3 <code-review-dir>/scripts/check_diff_coverage.py \
-       --mode branch --base origin/<base> --report <report-path> --pretty
+     python3 <skill-dir>/scripts/check_pr_proof.py --base origin/<base> --expected-head <reviewed-sha> --require-coverage --coverage-report <path> --junit <path> --pretty
      ```
-     Require `passed: true` and `verified_head == HEAD`. Never bypass with exclusions or relaxed flags; stop and report any tooling gap rather than silently waiving.
+     Stop and report any tooling gap rather than silently waiving.
 - **Standard or light changes** (UI polish, layout/copy tweaks, narrow bug fixes, light glue code):
-  1. Prove every change directly (before/after repro, running the app/browser, and running the affected/repo test suite at **100% pass**).
+  1. Prove every change directly (before/after repro, app/browser check) and verify passing tests via `scripts/check_pr_proof.py --expected-head <reviewed-sha>` (`--help` lists supported report formats).
   2. Keep a permanent automated test **only** when it guards against a realistic regression that existing checks miss — delete throwaway repro scripts/tests and record `Tests kept: none` alongside the direct proof.
 - **Non-executable changes** (docs, lockfiles, static assets, declarative config): run applicable validations at 100% pass and record `Diff coverage: N/A`.
 
@@ -82,7 +81,7 @@ If in **`full stop`** mode: confirm on live GitHub that the PR is open, up to da
 Otherwise, immediately before merging confirm on exact `HEAD`:
 
 1. PR head matches locally verified `HEAD` and no unresolved human change requests remain.
-2. Required proof, tests (100% pass), and observability decision hold on `HEAD`.
+2. `scripts/check_pr_proof.py --expected-head <reviewed-sha>` passes (add `--require-coverage` when Step 3 required it) and the observability decision holds on `HEAD`.
 3. Required deterministic GitHub checks pass (do not require AI bots; do not let a known GitHub billing error invalidate equivalent local proof unless branch protection requires it).
 4. **Smart base-branch check:** If `origin/<base>` moved and GitHub reports cleanly mergeable with no overlapping files or shared contracts, merge directly. Rebase and re-verify only on conflicts, strict up-to-date branch protection, or coupled base changes.
 
