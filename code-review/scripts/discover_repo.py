@@ -179,6 +179,48 @@ PLACEHOLDER_SECRET_RE = re.compile(
     r"(?:EXAMPLE|DUMMY|FAKE|PLACEHOLDER|REDACTED|YOUR_|CHANGE_?ME|XXXX|00000000|12345678|\$\{|<[A-Z_]+>)",
     re.I,
 )
+PREFERRED_JS_SCRIPTS: dict[str, tuple[str, ...]] = {
+    "lint": ("lint",),
+    "typecheck": ("typecheck", "type-check", "check:types"),
+    "test": ("test:unit", "test"),
+    "coverage": ("test:coverage", "test:cov", "coverage"),
+    "build": ("build",),
+}
+COMMAND_CLASSES: dict[str, dict[str, Any]] = {
+    "safe": {
+        "auto_selected": True,
+        "description": "Ordinary read-only or local validation.",
+    },
+    "safe_expensive": {
+        "auto_selected": False,
+        "description": (
+            "Local validation with material runtime or service setup cost "
+            "(container builds, disposable services, browser suites)."
+        ),
+    },
+    "contextual": {
+        "auto_selected": False,
+        "description": (
+            "Unrecognised validator, shell control/redirection, forwarded package-script "
+            "arguments, or command touching auth, live services, or production-like data; "
+            "inspect documentation and authority before use."
+        ),
+    },
+    "mutation": {
+        "auto_selected": False,
+        "description": (
+            "Deploys, publishes, migrates, seeds, syncs, writes files, or mutates repo "
+            "or external state (including via package lifecycle hooks)."
+        ),
+    },
+    "unavailable": {
+        "auto_selected": False,
+        "description": "Placeholder or explicitly missing validation command.",
+    },
+}
+WORKFLOW_CATEGORIES: tuple[str, ...] = (
+    "pr_validation", "ai_review", "hosted_schedule", "hosted_delivery", "other",
+)
 MAX_UNTRACKED_SCAN_BYTES = 2 * 1024 * 1024
 MAX_DIFF_CHECK_ISSUES = 20
 MAX_SECRET_FINDINGS = 50
@@ -550,14 +592,7 @@ def javascript_units(
         if len(scripts) != len(raw_scripts):
             unit["warning"] = "ignored non-string package script entries"
         units.append(unit)
-        preferred = {
-            "lint": ("lint",),
-            "typecheck": ("typecheck", "type-check", "check:types"),
-            "test": ("test:unit", "test"),
-            "coverage": ("test:coverage", "test:cov", "coverage"),
-            "build": ("build",),
-        }
-        for category, names in preferred.items():
+        for category, names in PREFERRED_JS_SCRIPTS.items():
             for script in names:
                 if script not in scripts:
                     continue
@@ -1287,7 +1322,103 @@ def discover(
     }
 
 
-def main() -> int:
+def describe_schema() -> dict[str, Any]:
+    """Return output schema, mode proof contracts, and classifier inventories."""
+    preflight_fields = {
+        "schema_version": "Integer schema version (6).",
+        "root": "Resolved repository root path.",
+        "mode": "Effective discovery mode (staged, local, branch, commit).",
+        "requested_mode": "Mode passed on CLI (including auto).",
+        "preflight": "True when --preflight was requested.",
+        "evidence_source": "Exact tree read for evidence (working-tree, index, or commit:<sha>).",
+        "base": "Resolved base ref in branch mode, or null.",
+        "commit": "Resolved commit SHA in commit mode, or null.",
+        "head": "Current HEAD commit SHA, or null if unborn.",
+        "index_fingerprint": "SHA-256 fingerprint of staged index entries in staged mode, or null.",
+        "changed_files": "Sorted repo-relative paths changed in the selected mode.",
+        "mixed_staged_files": "Staged files that also have unstaged modifications (staged mode).",
+        "diff_check": "Result of git diff --check (ok, issue_count, issues, truncated).",
+        "secret_findings": "Detected credential locations (file, line, type only; no raw values).",
+        "diff_stats": "Change size, classification flags, and executable coverage targets.",
+        "risk_tier": "Default effort tier: trivial, standard, or high_risk.",
+        "risk_reasons": "High-risk path rule matches (<category>:<path>).",
+        "preflight_ok": "True when diff_check.ok and both secret_findings and mixed_staged_files are empty.",
+        "simplify_candidate": "True when non-preflight, non-staged, non-docs/lockfile, and non_test_loc >= 30.",
+    }
+    full_fields = {
+        **{k: v for k, v in preflight_fields.items() if k != "preflight"},
+        "worktree_divergence": "Working-tree paths differing from the frozen evidence tree; disables auto-selection when non-empty.",
+        "has_pr_ci": "True when any workflow has category pr_validation.",
+        "instructions": "Applicable AGENTS.md / CLAUDE.md files from root to changed directories.",
+        "units": "Detected language/package units intersecting changed files.",
+        "verification_commands": "Discovered commands with category, cwd, command, source, safety, reason, and selected.",
+        "capabilities": "Detected deploy/runtime/test/database capabilities with evidence and affected flag.",
+        "workflows": "Detected .github/workflows entries with path and category.",
+        "observability": "Error-tracking, analytics, or telemetry SDKs declared in dependency manifests ({tool, evidence}).",
+    }
+    diff_stats_fields = {
+        "files_changed": "Count of changed_files.",
+        "lines_added": "Total added lines across changed files.",
+        "lines_removed": "Total removed lines across changed files.",
+        "total_loc": "lines_added + lines_removed.",
+        "non_test_files": "Changed files excluding tests, lockfiles, and docs.",
+        "non_test_loc": "Added + removed lines in non_test_files.",
+        "docs_only": "True when all changed files are docs (excluding agent instruction files).",
+        "lockfile_only": "True when all changed files are lockfiles.",
+        "has_ui_changes": "True when non-test, non-doc UI paths changed.",
+        "coverage_target_files": "Non-deleted executable production files eligible for diff coverage.",
+        "has_executable_changes": "True when coverage_target_files is non-empty.",
+    }
+    mode_proof_requirements = {
+        "branch": {
+            "evidence_source": "commit:<HEAD>",
+            "identity_field": "head",
+            "coverage_verified_head_required": True,
+            "worktree_divergence_must_be_empty": True,
+        },
+        "commit": {
+            "evidence_source": "commit:<commit>",
+            "identity_field": "commit",
+            "coverage_verified_head_required": False,
+            "worktree_divergence_must_be_empty": True,
+        },
+        "staged": {
+            "evidence_source": "index",
+            "identity_field": "index_fingerprint",
+            "coverage_verified_head_required": False,
+            "worktree_divergence_must_be_empty": True,
+            "mixed_staged_files_must_be_empty": True,
+        },
+        "local": {
+            "evidence_source": "working-tree",
+            "identity_field": None,
+            "coverage_verified_head_required": False,
+            "worktree_divergence_must_be_empty": False,
+        },
+    }
+    return {
+        "schema_version": 6,
+        "modes": ["auto", "staged", "local", "branch", "commit"],
+        "mode_proof_requirements": mode_proof_requirements,
+        "preflight_fields": preflight_fields,
+        "full_fields": full_fields,
+        "diff_stats_fields": diff_stats_fields,
+        "risk_tiers": ["trivial", "standard", "high_risk"],
+        "high_risk_categories": [label for label, _ in HIGH_RISK_RULES],
+        "command_classes": COMMAND_CLASSES,
+        "preferred_js_scripts": {k: list(v) for k, v in PREFERRED_JS_SCRIPTS.items()},
+        "workflow_categories": list(WORKFLOW_CATEGORIES),
+        "observability": {
+            "manifests": sorted(OBSERVABILITY_MANIFESTS),
+            "tools": [tool for tool, _ in OBSERVABILITY_RULES],
+            "package_json_keys": list(PACKAGE_DEPENDENCY_KEYS),
+            "matching": "package.json inspects dependency names only; other manifests match text.",
+        },
+        "secret_types": ["dotenv-file", *(label for label, _ in SECRET_PATTERNS)],
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=".", help="Path inside the Git repository")
     parser.add_argument("--mode", choices=("auto", "staged", "local", "branch", "commit"), default="auto")
@@ -1297,8 +1428,15 @@ def main() -> int:
         "--preflight", action="store_true",
         help="Run fast mechanical checks only (scope, diff --check, secrets, risk); exit 1 on failure",
     )
+    parser.add_argument(
+        "--describe", action="store_true",
+        help="Print output schema, mode proof contracts, and classifier inventories as JSON",
+    )
     parser.add_argument("--pretty", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.describe:
+        print(json.dumps(describe_schema(), indent=2 if args.pretty else None, sort_keys=True))
+        return 0
     try:
         profile = discover(Path(args.root), args.mode, args.base, args.commit, preflight=args.preflight)
     except (OSError, RuntimeError, ValueError) as error:

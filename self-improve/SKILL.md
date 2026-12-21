@@ -1,6 +1,6 @@
 ---
 name: self-improve
-description: "Audit recent sessions, git history, and shell history for repeated manual workflows and durable learnings, then route each to a concrete skill edit, new skill, or backlog check. Use for /self-improve, workflow audits, or weekly reflection."
+description: "Audit recent sessions, git, and shell history for repeated workflows and learnings, then route fixes to skills or backlog. Use for /self-improve audits."
 ---
 
 # Self-improve
@@ -24,7 +24,7 @@ Before counting a repeated user request, run the [message counter](scripts/count
 python3 scripts/count_messages.py --contains "check wording" first.jsonl second.jsonl
 ```
 
-The counter reports totals only. It counts each provider's stable message ID once and skips known history and automation wrappers. Verify dates and independent incidents in the original conversations. Several messages can concern one incident. Check `rows_without_id` and `malformed_rows` separately before drawing conclusions. Never count unverified rows as repeats.
+Verify dates and independent incidents in the original conversations. Several messages can concern one incident. Check `rows_without_id` and `malformed_rows` separately before drawing conclusions. Never count unverified rows as repeats.
 
 ## Filter and route
 
