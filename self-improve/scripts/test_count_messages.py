@@ -3,12 +3,13 @@ from io import StringIO
 import json
 from pathlib import Path
 import runpy
+import sqlite3
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from count_messages import count_messages
+from count_messages import antigravity_conversation_id, count_messages
 
 
 def codex(key, text="Check wording"):
@@ -16,6 +17,43 @@ def codex(key, text="Check wording"):
         "type": "message", "id": key, "role": "user",
         "content": [{"type": "input_text", "text": text}],
     }}
+
+
+def antigravity(text="Check wording", created_at="2026-12-17T10:12:03Z", row_id=None):
+    row = {
+        "type": "USER_INPUT",
+        "source": "USER_EXPLICIT",
+        "created_at": created_at,
+        "content": f"<USER_REQUEST><user_request>{text}</user_request></USER_REQUEST>",
+    }
+    if row_id is not None:
+        row["id"] = row_id
+    return row
+
+
+def create_t3_db(path, provider_threads=(), messages=()):
+    con = sqlite3.connect(path)
+    try:
+        con.execute(
+            "CREATE TABLE orchestration_v2_projection_provider_threads ("
+            "provider_thread_id TEXT, thread_id TEXT, provider TEXT, payload_json TEXT)"
+        )
+        con.execute(
+            "CREATE TABLE orchestration_v2_projection_messages ("
+            "message_id TEXT, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT)"
+        )
+        con.executemany(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?)",
+            provider_threads,
+        )
+        con.executemany(
+            "INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?)",
+            messages,
+        )
+        con.commit()
+    finally:
+        con.close()
+    return path
 
 
 class CountMessagesTests(unittest.TestCase):
@@ -26,8 +64,15 @@ class CountMessagesTests(unittest.TestCase):
 
     def write(self, name, *rows):
         path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
         return path
+
+    def write_agy_logs(self, conv_id, *rows):
+        base = self.root / "brain" / conv_id / ".system_generated" / "logs"
+        compact = self.write(base / "transcript.jsonl", *rows)
+        full = self.write(base / "transcript_full.jsonl", *rows)
+        return compact, full
 
     def test_replays_across_files_keep_distinct_requests_with_identical_text(self):
         paths = []
@@ -67,6 +112,125 @@ class CountMessagesTests(unittest.TestCase):
         )
         self.assertEqual(sum(count_messages([path], ["wording"]).values()), 0)
 
+    def test_antigravity_t3_db_resolves_native_thread_and_pending_handoff_ids(self):
+        conv_direct = "c15b5bd0-6a15-4136-8dd4-600051be405d"
+        conv_handoff = "fd1c6737-b69a-4ec1-a5b8-f52802f7b993"
+        db = create_t3_db(
+            self.root / "statev2.sqlite",
+            provider_threads=[
+                (
+                    f"provider-thread:provider:antigravity:native-thread:{conv_direct}",
+                    "thread-1",
+                    "antigravity",
+                    json.dumps({}),
+                ),
+                (
+                    "provider-thread:provider:antigravity:native-thread:pending%3Arun%3A20",
+                    "thread-2",
+                    "antigravity",
+                    json.dumps({"nativeThreadRef": {"driver": "antigravity", "nativeId": conv_handoff}}),
+                ),
+                # Agent/non-antigravity row and malformed JSON row should be ignored safely.
+                ("provider-thread:provider:codex:native-thread:ignored", "thread-9", "codex", "{}"),
+                ("provider-thread:provider:antigravity:native-thread:pending%3A9", "thread-9", "antigravity", "{bad"),
+            ],
+            messages=[
+                (
+                    "msg-1",
+                    "thread-1",
+                    "user",
+                    "2026-12-17T10:12:03.698Z",
+                    json.dumps({"createdBy": "user", "text": "fresh session automatically"}),
+                ),
+                (
+                    "msg-2",
+                    "thread-2",
+                    "user",
+                    "2026-12-17T10:10:08.626Z",
+                    json.dumps({"createdBy": "user", "text": "new session each time"}),
+                ),
+                # Automated scheduled prompt with matching text must not resolve as a human message.
+                (
+                    "scheduled-task-message:1",
+                    "thread-1",
+                    "user",
+                    "2026-12-18T00:00:00Z",
+                    json.dumps({"createdBy": "agent", "text": "fresh session automatically (bot)"}),
+                ),
+            ],
+        )
+        p1, p2 = self.write_agy_logs(
+            conv_direct,
+            antigravity("fresh session automatically", "2026-12-17T10:12:03Z"),
+            antigravity("fresh session automatically (bot)", "2026-12-18T00:00:01Z"),
+        )
+        p3, p4 = self.write_agy_logs(
+            conv_handoff,
+            antigravity("new session each time", "2026-12-17T10:10:12Z"),
+        )
+        # 4 human rows across compact+full collapse to 2 unique IDs + 2 duplicates; 2 bot rows stay unverified.
+        self.assertEqual(
+            count_messages([p1, p2, p3, p4], ["fresh session", "new session"], t3_db=db),
+            {"unique_ids": 2, "duplicate_rows": 2, "rows_without_id": 2, "malformed_rows": 0},
+        )
+
+    def test_antigravity_t3_db_distinguishes_repeated_identical_text_by_timestamp(self):
+        conv_id = "daf3d4e1-3c05-44b9-ab21-d8a22e342cd7"
+        db = create_t3_db(
+            self.root / "statev2.sqlite",
+            provider_threads=[(
+                f"provider-thread:provider:antigravity:native-thread:{conv_id}",
+                "thread-repeat",
+                "antigravity",
+                "{}",
+            )],
+            messages=[
+                ("msg-first", "thread-repeat", "user", "2026-12-17T09:00:00Z",
+                 json.dumps({"createdBy": "user", "text": "fresh session please"})),
+                ("msg-second", "thread-repeat", "user", "2026-12-17T11:00:00Z",
+                 json.dumps({"createdBy": "user", "text": "fresh session please"})),
+            ],
+        )
+        compact, full = self.write_agy_logs(
+            conv_id,
+            antigravity("fresh session please", "2026-12-17T09:00:03Z"),
+            antigravity("fresh session please", "2026-12-17T11:00:02Z"),
+            # Missing timestamp on an ambiguous repeated message stays unverified.
+            antigravity("fresh session please", None),
+        )
+        self.assertEqual(
+            count_messages([compact, full], ["fresh session"], t3_db=db),
+            {"unique_ids": 2, "duplicate_rows": 2, "rows_without_id": 2, "malformed_rows": 0},
+        )
+
+    def test_antigravity_t3_db_rejects_out_of_window_or_unmapped_paths(self):
+        conv_id = "11111111-2222-3333-4444-555555555555"
+        db = create_t3_db(
+            self.root / "statev2.sqlite",
+            provider_threads=[(
+                f"provider-thread:provider:antigravity:native-thread:{conv_id}",
+                "thread-old",
+                "antigravity",
+                "{}",
+            )],
+            messages=[
+                ("msg-old", "thread-old", "user", "2026-12-01T00:00:00Z",
+                 json.dumps({"createdBy": "user", "text": "fresh session check"})),
+            ],
+        )
+        # Timestamp 10 days after T3 message must not falsely match.
+        compact, _ = self.write_agy_logs(
+            conv_id,
+            antigravity("fresh session check", "2026-12-11T00:00:00Z"),
+        )
+        # Standalone file without brain/<conv_id>/.system_generated/logs cannot map.
+        loose = self.write("loose.jsonl", antigravity("fresh session check", "2026-12-01T00:00:02Z"))
+        self.assertIsNone(antigravity_conversation_id(loose))
+        self.assertEqual(
+            count_messages([compact, loose], ["fresh session"], t3_db=db),
+            {"unique_ids": 0, "duplicate_rows": 0, "rows_without_id": 2, "malformed_rows": 0},
+        )
+
     def run_cli(self, *args):
         script = str(Path(__file__).with_name("count_messages.py"))
         self.stdout, self.stderr = StringIO(), StringIO()
@@ -78,17 +242,59 @@ class CountMessagesTests(unittest.TestCase):
         missing = str(self.root / "private-filename")
         for term, reason in [(" ", "non-empty search phrase"), ("check", "Cannot read a transcript")]:
             with self.subTest(term=term), self.assertRaises(SystemExit) as error:
-                self.run_cli("--contains", term, missing)
+                self.run_cli("--no-t3-db", "--contains", term, missing)
             self.assertEqual(error.exception.code, 2)
             self.assertIn(reason, self.stderr.getvalue())
             self.assertNotIn("private-filename", self.stderr.getvalue())
             self.assertEqual(self.stdout.getvalue(), "")
 
+    def test_cli_rejects_missing_or_invalid_explicit_t3_db_without_printing_paths(self):
+        sample = self.write("sample.jsonl", codex("k1", "check wording"))
+        missing_db = self.root / "secret-missing.sqlite"
+        bad_db = self.root / "secret-corrupt.sqlite"
+        bad_db.write_text("not a sqlite database")
+        empty_db = self.root / "secret-empty.sqlite"
+        sqlite3.connect(empty_db).close()
+
+        for db_path in (missing_db, bad_db, empty_db):
+            with self.subTest(db=db_path.name), self.assertRaises(SystemExit) as error:
+                self.run_cli("--t3-db", str(db_path), "--contains", "wording", str(sample))
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn("Cannot read the T3 database", self.stderr.getvalue())
+            self.assertNotIn("secret-", self.stderr.getvalue())
+            self.assertEqual(self.stdout.getvalue(), "")
+
+    def test_cli_supports_explicit_t3_db_and_no_t3_db_flags(self):
+        conv_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        db = create_t3_db(
+            self.root / "statev2.sqlite",
+            provider_threads=[(
+                f"provider-thread:provider:antigravity:native-thread:{conv_id}",
+                "thread-cli",
+                "antigravity",
+                "{}",
+            )],
+            messages=[(
+                "msg-cli", "thread-cli", "user", "2026-12-17T10:00:00Z",
+                json.dumps({"createdBy": "user", "text": "wording check"}),
+            )],
+        )
+        compact, full = self.write_agy_logs(conv_id, antigravity("wording check", "2026-12-17T10:00:01Z"))
+        self.run_cli("--t3-db", str(db), "--contains", "wording", str(compact), str(full))
+        self.assertEqual(json.loads(self.stdout.getvalue()), {
+            "unique_ids": 1, "duplicate_rows": 1, "rows_without_id": 0, "malformed_rows": 0,
+        })
+
+        self.run_cli("--no-t3-db", "--contains", "wording", str(compact), str(full))
+        self.assertEqual(json.loads(self.stdout.getvalue()), {
+            "unique_ids": 0, "duplicate_rows": 0, "rows_without_id": 2, "malformed_rows": 0,
+        })
+
     def test_cli_reports_only_counts_for_partial_file(self):
         path = self.write("sample", codex("private-id", "wording private-text"), None, {})
         with path.open("ab") as stream:
             stream.write(b'\n{"partial":')
-        self.run_cli("--contains", "wording", str(path))
+        self.run_cli("--no-t3-db", "--contains", "wording", str(path))
         self.assertEqual(self.stderr.getvalue(), "")
         self.assertEqual(json.loads(self.stdout.getvalue()), {
             "unique_ids": 1, "duplicate_rows": 0, "rows_without_id": 0, "malformed_rows": 2,
