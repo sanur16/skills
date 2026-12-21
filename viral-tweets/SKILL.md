@@ -24,6 +24,14 @@ Before drafting anything, understand the user's situation. You need to know:
 
 If you already know these things from conversation context or memory, proceed directly. Otherwise, ask.
 
+## Account & Voice Defaults
+
+Apply these defaults unless the user asks for something else:
+
+- **Extended X posts enabled (paid plan, up to 25,000 characters):** Write long-form single posts whenever a story, launch, or breakdown reads best as one cohesive piece.
+- **Design for the 280-character feed fold:** On X, long posts (up to 25,000 characters on eligible paid plans) still truncate in feeds—readers only see the first 280 characters until they tap **Show more**. Land the complete hook or problem cleanly inside the first 280 characters so the visible preview earns the tap.
+- **Casual grammar, all lowercase:** Write every post in all lowercase with casual, conversational grammar—how a real person types straight into X (lowercase sentence starts, `i`, names, relaxed punctuation). Keep URLs exact.
+
 ## The E.H.A. Framework
 
 Every high-performing tweet contains three elements:
@@ -79,15 +87,15 @@ Read `references/formats.md` for detailed templates and examples for each format
 | Format | Best For | Length |
 |---|---|---|
 | Single tweet (standalone) | Hot takes, observations, one-liners, quotes | Ideally under 200 chars |
-| Single tweet (extended) | Mini-stories, frameworks, short lists | Dense with value |
-| Thread (5-10 tweets) | Tutorials, case studies, listicles, deep dives | 7 tweets is the sweet spot |
+| Extended post (paid plan) | Stories, launches, frameworks, detailed breakdowns | Up to 25,000 chars (hook lands inside the first 280 chars before "Show more") |
+| Thread (5-10 tweets) | Tutorials, case studies, listicles, visual walkthroughs | 5-7 tweets is the sweet spot |
 | Thread (long, 10-15+) | Comprehensive guides, epic stories | Only if every tweet earns its place |
 
 **Format selection logic:**
 - If the idea can land in one punch → single tweet
-- If the idea needs setup + payoff → short thread (5-7)
-- If the idea has multiple distinct points each worth a standalone tweet → longer thread
-- If in doubt → shorter is better. Ruthlessly cut.
+- If the idea needs setup + payoff in one cohesive read → extended post (with the full hook in the first 280 chars)
+- If the idea has multiple distinct points or visuals that pace better step by step → short thread (5-7)
+- If in doubt → tighter is better. Ruthlessly cut filler.
 
 ## Writing Rules
 
@@ -103,7 +111,7 @@ These rules apply to everything you write for Twitter:
 
 5. **Be specific, not vague.** "I grew my audience" is weak. "I went from 200 to 12,000 followers in 3 months" is strong. Numbers, timeframes, and concrete details build credibility and curiosity.
 
-6. **Keep tweets under 200 characters when possible.** Tweets under ~110 characters leave room for retweets with comments and tend to perform better. Not a hard rule, but shorter usually wins for standalone tweets.
+6. **Respect the 280-character feed fold.** For standalone short tweets, aim under 200 characters when possible. For extended posts (up to 25,000 characters), make sure the opening hook finishes cleanly inside the first 280 characters so readers tap "Show more".
 
 7. **1-2 hashtags maximum.** More than two looks spammy and actually reduces engagement. Often zero hashtags is fine — especially if the content is strong enough on its own.
 
@@ -111,9 +119,9 @@ These rules apply to everything you write for Twitter:
 
 9. **Never sound like a template.** If a tweet could have been written by anyone in the niche, it's too generic. The user's specific experience, data, or perspective is what makes it worth reading.
 
-10. **Match the user's voice.** If they're casual, be casual. If they're technical, be technical. Don't impose a "Twitter guru" voice on someone who doesn't talk like that.
+10. **Match the user's voice.** Default to casual grammar and all lowercase unless the user asks for a different style. Write the way they actually talk and type.
 
-Avoid spam and engagement bait. Validate final posts (JSON array on stdin) with `python3 scripts/check_length.py`. Check platform-specific weighting separately before posting.
+Avoid spam and engagement bait. Validate standard tweets, thread tweets, or the above-the-fold opening of an extended post (JSON array on stdin) with `python3 scripts/check_length.py`. Check platform-specific weighting separately before posting.
 
 ## Output Format
 
