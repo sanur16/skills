@@ -21,6 +21,10 @@ _MAX_CLOCK_LEAD_SECONDS = 15.0
 _MAX_QUEUE_DELAY_SECONDS = 86400.0
 
 
+def _normalize_text(text):
+    return text.strip().partition("<assistant_citations>")[0].partition("<t3_context")[0].strip()
+
+
 def user_message(row):
     """Return provider, stable ID (if present), and original user text."""
     kind = row.get("type")
@@ -60,7 +64,7 @@ def user_message(row):
 
 def antigravity_conversation_id(path):
     """Extract the Antigravity conversation UUID from a brain log path, if present."""
-    parts = Path(path).parts
+    parts = Path(path).resolve().parts
     for index in range(len(parts) - 4):
         if (parts[index] == "brain" and parts[index + 1]
                 and parts[index + 2] == ".system_generated"
@@ -84,8 +88,75 @@ def _parse_iso_timestamp(value):
     return parsed.timestamp()
 
 
-def _normalize_text(text):
-    return text.strip().partition("<assistant_citations>")[0].partition("<t3_context")[0].strip()
+def _in_delivery_window(row_ts, message_ts):
+    delta = row_ts - message_ts
+    return -_MAX_CLOCK_LEAD_SECONDS <= delta <= _MAX_QUEUE_DELAY_SECONDS
+
+
+def _match_events_to_candidates(events, candidates):
+    """Match distinct transcript events one-to-one with T3 messages in chronological order.
+
+    events: list of (event_key, row_ts)
+    candidates: list of (message_id, message_ts)
+    Returns {event_key: message_id} for unambiguous matches only.
+    """
+    if not events or not candidates:
+        return {}
+
+    if len(events) == 1 and len(candidates) == 1:
+        (event_key, row_ts), (message_id, message_ts) = events[0], candidates[0]
+        if row_ts is not None and message_ts is not None and not _in_delivery_window(row_ts, message_ts):
+            return {}
+        return {event_key: message_id}
+
+    timed_events = sorted(
+        [(event_key, row_ts) for event_key, row_ts in events if row_ts is not None],
+        key=lambda item: (item[1], str(item[0])),
+    )
+    timed_candidates = sorted(
+        [(message_id, message_ts) for message_id, message_ts in candidates if message_ts is not None],
+        key=lambda item: (item[1], item[0]),
+    )
+    if not timed_events or not timed_candidates:
+        return {}
+
+    k_len, m_len = len(timed_events), len(timed_candidates)
+    # State: (matched_count, total_abs_delta, is_tied, assignment_tuple)
+    # Higher matched_count wins; ties break on lower total_abs_delta.
+    empty = (0, 0.0, False, ())
+    dp = [[empty] * (m_len + 1) for _ in range(k_len + 1)]
+
+    def combine(best, option):
+        if best is None:
+            return option
+        if option[0] > best[0] or (option[0] == best[0] and option[1] < best[1]):
+            return option
+        if option[0] == best[0] and option[1] == best[1]:
+            if option[3] == best[3]:
+                return (best[0], best[1], best[2] and option[2], best[3])
+            return (best[0], best[1], True, best[3])
+        return best
+
+    for i in range(1, k_len + 1):
+        event_key, row_ts = timed_events[i - 1]
+        for j in range(1, m_len + 1):
+            message_id, message_ts = timed_candidates[j - 1]
+            best = combine(dp[i - 1][j], dp[i][j - 1])
+            if _in_delivery_window(row_ts, message_ts):
+                prev = dp[i - 1][j - 1]
+                matched = (
+                    prev[0] + 1,
+                    prev[1] + abs(row_ts - message_ts),
+                    prev[2],
+                    prev[3] + ((event_key, message_id),),
+                )
+                best = combine(best, matched)
+            dp[i][j] = best
+
+    _, _, is_tied, pairs = dp[k_len][m_len]
+    if is_tied:
+        return {}
+    return dict(pairs)
 
 
 class _T3MessageResolver:
@@ -182,50 +253,51 @@ class _T3MessageResolver:
         self._thread_messages[thread_id] = messages
         return messages
 
-    def resolve(self, path, text, created_at):
-        conv_id = antigravity_conversation_id(path)
-        if not conv_id:
-            return None
-        thread_ids = self._conv_to_threads.get(conv_id)
-        if not thread_ids:
-            return None
-        target = _normalize_text(text)
-        candidates = {}
-        for thread_id in thread_ids:
-            for message_id, message_text, message_ts in self._messages_for_thread(thread_id):
-                if message_text == target and message_id not in candidates:
-                    candidates[message_id] = message_ts
-        if not candidates:
-            return None
-        row_ts = _parse_iso_timestamp(created_at)
-        if len(candidates) == 1:
-            message_id, message_ts = next(iter(candidates.items()))
-            if row_ts is not None and message_ts is not None:
-                delta = row_ts - message_ts
-                if not (-_MAX_CLOCK_LEAD_SECONDS <= delta <= _MAX_QUEUE_DELAY_SECONDS):
-                    return None
-            return message_id
-        if row_ts is None:
-            return None
-        scored = []
-        for message_id, message_ts in candidates.items():
-            if message_ts is None:
+    def resolve_batch(self, pending_rows):
+        """Resolve a batch of (path, text, created_at, step_index, occurrence_index) tuples."""
+        groups = {}
+        row_lookup = []
+        for path, text, created_at, step_index, occurrence_index in pending_rows:
+            conv_id = antigravity_conversation_id(path)
+            if not conv_id or conv_id not in self._conv_to_threads:
+                row_lookup.append(None)
                 continue
-            delta = row_ts - message_ts
-            if -_MAX_CLOCK_LEAD_SECONDS <= delta <= _MAX_QUEUE_DELAY_SECONDS:
-                scored.append((abs(delta), message_id))
-        if not scored:
-            return None
-        scored.sort()
-        if len(scored) > 1 and scored[0][0] == scored[1][0]:
-            return None
-        return scored[0][1]
+            target = _normalize_text(text)
+            row_ts = _parse_iso_timestamp(created_at)
+            if isinstance(step_index, int) and not isinstance(step_index, bool):
+                event_key = ("step", step_index)
+            else:
+                event_key = ("ts", row_ts, occurrence_index)
+            group_key = (conv_id, target)
+            events_map = groups.setdefault(group_key, {})
+            if event_key not in events_map or (events_map[event_key] is None and row_ts is not None):
+                events_map[event_key] = row_ts
+            row_lookup.append((group_key, event_key))
+
+        resolved_groups = {}
+        for group_key, events_map in groups.items():
+            conv_id, target = group_key
+            candidates_by_id = {}
+            for thread_id in self._conv_to_threads[conv_id]:
+                for message_id, message_text, message_ts in self._messages_for_thread(thread_id):
+                    if message_text == target and message_id not in candidates_by_id:
+                        candidates_by_id[message_id] = message_ts
+            resolved_groups[group_key] = _match_events_to_candidates(
+                list(events_map.items()),
+                list(candidates_by_id.items()),
+            )
+
+        return [
+            resolved_groups[lookup[0]].get(lookup[1]) if lookup is not None else None
+            for lookup in row_lookup
+        ]
 
 
 def count_messages(paths, phrases, t3_db=None, *, lazy_t3_db=False):
     terms = [phrase.casefold() for phrase in phrases]
     seen = set()
     duplicates = missing_id = malformed = 0
+    pending_antigravity = []
     resolver = None
     resolver_failed = False
 
@@ -247,6 +319,7 @@ def count_messages(paths, phrases, t3_db=None, *, lazy_t3_db=False):
 
     try:
         for path in dict.fromkeys(paths):
+            per_file_occurrences = {}
             with path.open("rb") as stream:
                 for line in stream:
                     if not line.strip():
@@ -267,15 +340,33 @@ def count_messages(paths, phrases, t3_db=None, *, lazy_t3_db=False):
                     if not any(term in folded for term in terms):
                         continue
                     if (not isinstance(key, str) or not key.strip()) and provider == "antigravity":
-                        active_resolver = get_resolver()
-                        if active_resolver is not None:
-                            key = active_resolver.resolve(path, text, row.get("created_at"))
+                        occ = per_file_occurrences.get(text, 0)
+                        per_file_occurrences[text] = occ + 1
+                        pending_antigravity.append(
+                            (path, text, row.get("created_at"), row.get("step_index"), occ)
+                        )
+                        continue
                     if not isinstance(key, str) or not key.strip():
                         missing_id += 1
                     elif (provider, key) in seen:
                         duplicates += 1
                     else:
                         seen.add((provider, key))
+
+        if pending_antigravity:
+            active_resolver = get_resolver()
+            resolved_ids = (
+                active_resolver.resolve_batch(pending_antigravity)
+                if active_resolver is not None
+                else [None] * len(pending_antigravity)
+            )
+            for key in resolved_ids:
+                if not isinstance(key, str) or not key.strip():
+                    missing_id += 1
+                elif ("antigravity", key) in seen:
+                    duplicates += 1
+                else:
+                    seen.add(("antigravity", key))
     finally:
         if resolver is not None:
             resolver.close()

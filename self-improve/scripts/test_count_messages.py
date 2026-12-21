@@ -1,6 +1,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import runpy
 import sqlite3
@@ -19,7 +20,7 @@ def codex(key, text="Check wording"):
     }}
 
 
-def antigravity(text="Check wording", created_at="2026-12-17T10:12:03Z", row_id=None):
+def antigravity(text="Check wording", created_at="2026-12-17T10:12:03Z", row_id=None, step_index=None):
     row = {
         "type": "USER_INPUT",
         "source": "USER_EXPLICIT",
@@ -28,6 +29,8 @@ def antigravity(text="Check wording", created_at="2026-12-17T10:12:03Z", row_id=
     }
     if row_id is not None:
         row["id"] = row_id
+    if step_index is not None:
+        row["step_index"] = step_index
     return row
 
 
@@ -201,6 +204,89 @@ class CountMessagesTests(unittest.TestCase):
         self.assertEqual(
             count_messages([compact, full], ["fresh session"], t3_db=db),
             {"unique_ids": 2, "duplicate_rows": 2, "rows_without_id": 2, "malformed_rows": 0},
+        )
+
+    def test_antigravity_t3_db_matches_queued_identical_requests_one_to_one(self):
+        conv_id = "22222222-3333-4444-5555-666666666666"
+        db = create_t3_db(
+            self.root / "statev2.sqlite",
+            provider_threads=[(
+                f"provider-thread:provider:antigravity:native-thread:{conv_id}",
+                "thread-queued",
+                "antigravity",
+                "{}",
+            )],
+            messages=[
+                ("msg-q1", "thread-queued", "user", "2026-12-17T10:00:00Z",
+                 json.dumps({"createdBy": "user", "text": "fresh session please"})),
+                ("msg-q2", "thread-queued", "user", "2026-12-17T10:01:00Z",
+                 json.dumps({"createdBy": "user", "text": "fresh session please"})),
+            ],
+        )
+        # Queued turns execute after both T3 messages were recorded; both must map 1-to-1
+        # while compact + full copies of each step collapse as duplicates.
+        compact, full = self.write_agy_logs(
+            conv_id,
+            antigravity("fresh session please", "2026-12-17T10:02:00Z", step_index=10),
+            antigravity("fresh session please", "2026-12-17T10:03:00Z", step_index=20),
+        )
+        self.assertEqual(
+            count_messages([compact, full], ["fresh session"], t3_db=db),
+            {"unique_ids": 2, "duplicate_rows": 2, "rows_without_id": 0, "malformed_rows": 0},
+        )
+
+    def test_antigravity_t3_db_resolves_relative_paths_from_logs_directory(self):
+        conv_id = "33333333-4444-5555-6666-777777777777"
+        db = create_t3_db(
+            self.root / "statev2.sqlite",
+            provider_threads=[(
+                f"provider-thread:provider:antigravity:native-thread:{conv_id}",
+                "thread-rel",
+                "antigravity",
+                "{}",
+            )],
+            messages=[(
+                "msg-rel", "thread-rel", "user", "2026-12-17T10:00:00Z",
+                json.dumps({"createdBy": "user", "text": "fresh session relative"}),
+            )],
+        )
+        compact, full = self.write_agy_logs(
+            conv_id,
+            antigravity("fresh session relative", "2026-12-17T10:00:02Z", step_index=0),
+        )
+        previous_cwd = os.getcwd()
+        os.chdir(compact.parent)
+        self.addCleanup(os.chdir, previous_cwd)
+        self.assertEqual(antigravity_conversation_id(Path(compact.name)), conv_id)
+        self.assertEqual(
+            count_messages([Path(compact.name), Path(full.name)], ["fresh session"], t3_db=db),
+            {"unique_ids": 1, "duplicate_rows": 1, "rows_without_id": 0, "malformed_rows": 0},
+        )
+
+    def test_antigravity_t3_db_rejects_ambiguous_exact_timestamp_tie(self):
+        conv_id = "44444444-5555-6666-7777-888888888888"
+        db = create_t3_db(
+            self.root / "statev2.sqlite",
+            provider_threads=[(
+                f"provider-thread:provider:antigravity:native-thread:{conv_id}",
+                "thread-tie",
+                "antigravity",
+                "{}",
+            )],
+            messages=[
+                ("msg-t1", "thread-tie", "user", "2026-12-17T10:00:00Z",
+                 json.dumps({"createdBy": "user", "text": "fresh session tie"})),
+                ("msg-t2", "thread-tie", "user", "2026-12-17T10:00:10Z",
+                 json.dumps({"createdBy": "user", "text": "fresh session tie"})),
+            ],
+        )
+        compact, _ = self.write_agy_logs(
+            conv_id,
+            antigravity("fresh session tie", "2026-12-17T10:00:05Z", step_index=0),
+        )
+        self.assertEqual(
+            count_messages([compact], ["fresh session"], t3_db=db),
+            {"unique_ids": 0, "duplicate_rows": 0, "rows_without_id": 1, "malformed_rows": 0},
         )
 
     def test_antigravity_t3_db_rejects_out_of_window_or_unmapped_paths(self):
