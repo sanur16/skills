@@ -13,6 +13,7 @@ Child skills may be hidden from the skill list — load by path: `$code-review` 
 
 - **Default (`/pr`):** Complete every gate, squash-merge on the exact reviewed SHA, and finish production delivery and post-deploy checks.
 - **Pause before merge (`full stop` / "stop before merge"):** Complete everything through a green, mergeable PR (and preview link for UI changes) with auto-merge off, then stop and hand off. **Never merge**, enable auto-merge, or push to the default branch. If the user pushes back on an open PR, immediately convert it to draft (`gh pr ready --undo`), prefix the title with `WIP:`, and keep it draft until resolved, re-verified, and marked ready (`gh pr ready`).
+- **Multi-PR handoff:** When pausing or handing off several open PRs, group them into Low, Medium, and High risk with a concrete safe-merge check for each Medium or High PR.
 
 ## 1. Resolve scope, branch, and uncommitted work
 
@@ -38,7 +39,7 @@ Then ensure that if meaningful runtime behaviour fails in production, we find ou
 
 ## 3. Risk-tiered proof
 
-Run fast safe static checks first (lint, typecheck, schema/dry-run) and fix obvious issues before review. Then prove the committed `HEAD` based on risk:
+Run fast safe static checks first (lint, typecheck, schema/dry-run) and fix obvious issues before review. Run performance benchmarks and load checks against local or mocked targets by default to preserve monthly hosted quotas (Netlify, Cloudflare, Railway). Then prove the committed `HEAD` based on risk:
 
 - **High-risk or core runtime changes** (`risk_tier == high_risk`, observability instrumentation, billing/payments, auth/permissions, data writes/migrations/syncs, APIs/webhooks, background jobs, or when the user asks for strict coverage):
   1. Write or extend meaningful automated tests asserting real contracts, state transitions, and failure modes.
