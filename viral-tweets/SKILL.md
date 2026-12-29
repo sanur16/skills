@@ -55,14 +55,10 @@ The first 5-7 words determine whether someone reads or scrolls past. The hook mu
 | Curiosity gap | "Nobody talks about this, but..." |
 | Pattern interrupt | "Stop building landing pages. Start doing this instead." |
 | Specificity + stakes | "This one mistake cost me $50,000 and 6 months." |
-| Direct challenge | "Most people will fail on Twitter in 2025. Here's how to make sure you're not one of them." |
+| Direct challenge | "Most people will fail on X this year. Here's how to make sure you're not one of them." |
 | Question | "Why does everyone ignore the easiest growth lever?" |
 
-**Weak hooks to avoid:**
-- "I want to share my thoughts on..." (no tension, no stakes)
-- "Thread about [topic]" (no curiosity, no emotional trigger)
-- "Some thoughts on..." (vague, gives no reason to read)
-- Starting with context instead of intrigue
+Lead with tension or intrigue rather than background context (`scripts/check_length.py` rejects mechanical weak openers).
 
 ### 3. Action
 
@@ -93,7 +89,7 @@ Read `references/formats.md` for detailed templates and examples for each format
 
 These rules apply to everything you write for Twitter:
 
-1. **Write how people talk, not how they write.** Short sentences. Fragments are fine. No semicolons. No corporate jargon. Read it aloud — if it sounds like an email, rewrite it.
+1. **Write how people talk, not how they write.** Short sentences. Fragments are fine. Skip corporate jargon. Read it aloud — if it sounds like an email, rewrite it.
 
 2. **One idea per tweet.** Never cram two thoughts into one tweet. If you have two things to say, that's two tweets.
 
@@ -105,15 +101,11 @@ These rules apply to everything you write for Twitter:
 
 6. **Keep tweets under 200 characters when possible.** Tweets under ~110 characters leave room for retweets with comments and tend to perform better. Not a hard rule, but shorter usually wins for standalone tweets.
 
-7. **1-2 hashtags maximum.** More than two looks spammy and actually reduces engagement. Often zero hashtags is fine — especially if the content is strong enough on its own.
+7. **Never sound like a template.** If a tweet could have been written by anyone in the niche, it's too generic. The user's specific experience, data, or perspective is what makes it worth reading.
 
-8. **Avoid emojis as structural elements.** A well-placed emoji can add tone. But bullet-point emoji lists (🔥 Tip 1... 🔥 Tip 2...) scream "I read a growth hacking course in 2021." Use sparingly or not at all.
+8. **Match the user's voice.** If they're casual, be casual. If they're technical, be technical. Don't impose a "Twitter guru" voice on someone who doesn't talk like that.
 
-9. **Never sound like a template.** If a tweet could have been written by anyone in the niche, it's too generic. The user's specific experience, data, or perspective is what makes it worth reading.
-
-10. **Match the user's voice.** If they're casual, be casual. If they're technical, be technical. Don't impose a "Twitter guru" voice on someone who doesn't talk like that.
-
-Avoid spam and engagement bait. Validate final posts (JSON array on stdin) with `python3 scripts/check_length.py`. Check platform-specific weighting separately before posting.
+Avoid spam and engagement bait. Validate final posts (JSON array on stdin) with `python3 scripts/check_length.py` (enforces character limits, thread numbering, hashtags, semicolons, weak openers, and bullet-emoji lint; pass `--extended` for a single paid-plan extended post). Check platform-specific weighting separately before posting.
 
 ## Output Format
 
@@ -121,16 +113,6 @@ When delivering tweets to the user, present them clearly:
 
 **For single tweets:** Write the tweet text, then a brief note on why it works (which emotional trigger, which hook pattern, what makes it shareable). Offer 2-3 variations if the user hasn't specified a tight direction.
 
-**For threads:** Number each tweet (1/, 2/, etc.). Include a note on the hook strategy for tweet 1, and flag the CTA/closing strategy for the final tweet.
+**For threads:** Include a note on the hook strategy for tweet 1, and flag the CTA/closing strategy for the final tweet.
 
 **Always offer to adjust.** After presenting options, ask if the voice/tone feels right, if they want it punchier or more measured, or if there's a different angle they'd prefer.
-
-## What NOT to Do
-
-- Don't write generic motivational fluff ("Believe in yourself and great things will happen" — this is noise)
-- Don't use engagement-bait tactics that get reported (follow-for-follow, like-and-RT chains, misleading hooks with no payoff)
-- Don't stuff hashtags
-- Don't write tweets that could have come from any account — specificity is the whole game
-- Don't be inflammatory for its own sake — productive controversy has a point; trolling doesn't
-- Don't ignore the user's actual voice in favour of a "viral" template voice
-- Don't over-promise in hooks with no payoff in the body ("This changed everything" → followed by obvious advice)

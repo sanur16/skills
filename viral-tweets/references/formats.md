@@ -8,8 +8,6 @@ Detailed templates, structures, and worked examples for every major tweet format
 
 1. [Single Tweet Formats](#single-tweet-formats)
 2. [Thread Formats](#thread-formats)
-3. [Hook Templates](#hook-templates)
-4. [Closing / CTA Templates](#closing--cta-templates)
 
 ---
 
@@ -124,8 +122,6 @@ Lead with a failure, mistake, or honest struggle rather than success.
 **Example hook:** "I built a SaaS product that hit $5k MRR in 90 days with $0 marketing budget. Here's the exact playbook (step by step):"
 
 **Rules:**
-- Every tweet in the body must deliver standalone value. If someone only read tweet 5, they should still learn something.
-- Use line breaks within tweets for readability.
 - Add a visual (screenshot, chart, diagram) every 3-4 tweets to break up text and increase completion rates.
 
 ---
@@ -184,60 +180,4 @@ Lead with a failure, mistake, or honest struggle rather than success.
 | 10 | CTA | Invite debate. "Agree or disagree? I want to hear your take." |
 
 **Rules:**
-- The contrarian position must be genuinely defensible, not just provocative.
 - Acknowledging the opposing view first (tweet 2) signals intellectual honesty and prevents the thread from feeling like a rant.
-- Inviting debate in the CTA drives reply volume, which is the highest-weighted engagement signal.
-
----
-
-## Hook Templates
-
-Quick-reference list of proven hook patterns. Mix and match with any format.
-
-**Credibility + Promise:**
-"I've [impressive credential/experience]. Here's what most people get wrong about [topic]:"
-
-**Failure-First:**
-"I [failed at something]. Here's what nobody told me:"
-
-**Data / Analysis:**
-"I analysed [number] [things]. Here's what I found:"
-
-**Bold Prediction:**
-"[Topic] is about to change completely. Here's why:"
-
-**Direct Challenge:**
-"If you're still doing [common practice], you're leaving [result] on the table."
-
-**Specific Curiosity Gap:**
-"There's one thing [successful group] do differently. It's not what you'd expect."
-
-**Time-Pressure Hook:**
-"[Topic] worked completely differently 12 months ago. Here's what's changed:"
-
----
-
-## Closing / CTA Templates
-
-**The Repost + Follow:**
-"If this was useful, repost to help someone in your network.
-
-Follow me @[handle] for more on [topic]."
-
-**The Engagement Question:**
-"What's your experience with [topic]? Drop yours below — I reply to everyone."
-
-**The Bookmark Prompt:**
-"Bookmark this thread. You'll need it when [relevant situation]."
-
-**The Summary + Link:**
-"TL;DR: [One-sentence summary of the thread].
-
-Full breakdown with examples: [link]"
-
-**The Soft CTA (often works best):**
-"That's it. Hope this saves you the same mistakes I made.
-
-If one of these resonated, let me know which one."
-
-The soft CTA often outperforms aggressive engagement prompts because it feels genuine rather than transactional. Use it when the thread's value speaks for itself.
